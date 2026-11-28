@@ -96,6 +96,7 @@ static bool ggml_metal_mul_mv_mma_type_supported(enum ggml_type type) {
         case GGML_TYPE_IQ1_M:
         case GGML_TYPE_IQ4_NL:
         case GGML_TYPE_IQ4_XS:
+        case GGML_TYPE_PQ2_0:
         case GGML_TYPE_TQ2_0:
             return true;
         default:
@@ -120,6 +121,8 @@ static bool ggml_metal_mul_mat_mma_type_ok(const struct ggml_tensor * op) {
 // the fewest src1 rows at which the few-row MMA kernels beat the mat-vec kernels (measured on an M3 Ultra)
 static int64_t ggml_metal_mul_mv_mma_rows_min(enum ggml_type type) {
     switch (type) {
+        case GGML_TYPE_PQ2_0:
+            return 2;
         case GGML_TYPE_F32:
             return 6;
         case GGML_TYPE_TQ2_0:
