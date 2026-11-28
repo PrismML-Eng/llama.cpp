@@ -26,6 +26,9 @@ jobs:
           test "$(uname -m)" = arm64
           xcodebuild -version
           git rev-parse HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja \
@@ -34,7 +37,9 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
             -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON \
             -DBUILD_SHARED_LIBS=OFF -DGGML_STATIC=ON \
-            -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON
+            -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON \
+            -DLLAMA_BUILD_NUMBER=12178 \
+            -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF
       - name: Build
         run: cmake --build build --target llama-server test-backend-ops llama-bench -j 3
       - name: Smoke and record provenance
