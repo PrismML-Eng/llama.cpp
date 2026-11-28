@@ -45,7 +45,7 @@ jobs:
       - name: Smoke and record provenance
         run: |
           build/bin/llama-server --version
-          build/bin/test-backend-ops --help
+          build/bin/test-backend-ops --list-ops
           git rev-parse HEAD > build/bin/SOURCE_COMMIT
           printf '%s\n' '${{ matrix.variant }}' > build/bin/VARIANT
           cp LICENSE build/bin/LICENSE
@@ -55,6 +55,7 @@ jobs:
           cd build/bin
           shasum -a 256 llama-server test-backend-ops llama-bench > SHA256SUMS
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: m5-pq2-${{ matrix.variant }}
           path: build/bin/
