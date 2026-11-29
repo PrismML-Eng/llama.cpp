@@ -150,6 +150,20 @@ void quantize_row_pq2_0_ref(const float * GGML_RESTRICT x, block_pq2_0 * GGML_RE
 // keep PQ2_0. Dequant: y = m + q * d (levels {min, min+d, min+2d, min+3d=max}).
 // The +16 B over PQ2_0 (one extra fp16 for m) is the price of covering [min, max]
 // with 4 levels.
+static int pq2_0m_float_cmp(const void * a, const void * b) {
+    const float fa = *(const float *) a;
+    const float fb = *(const float *) b;
+    if (fa < fb) return -1;
+    if (fa > fb) return 1;
+    return 0;
+}
+
+// PQ2_0M quantize with an outlier-aware (robust) range: instead of the full block
+// range [min, max], use the percentile range [p_lo, p_hi] (default 5/95, tunable
+// via LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) so extreme values don't dominate the scale
+// d. Values outside [p_lo, p_hi] are clipped to the block boundaries. This shrinks
+// the quantization step for the bulk of the block at the cost of clipping outliers.
+// Dequant is unchanged: y = m + q * d (levels {p_lo, p_lo+d, p_lo+2d, p_hi}).
 void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_RESTRICT y, int64_t k) {
     static const int qk = QK_PQ2_0;
 
@@ -157,14 +171,27 @@ void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_
 
     const int nb = k / qk;
 
+    static int lo_idx = 0;
+    static int hi_idx = qk - 1;
+    static int inited = 0;
+    if (!inited) {
+        const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
+        const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
+        const float lo_frac = lo_env ? (float)atof(lo_env) : 0.05f;
+        const float hi_frac = hi_env ? (float)atof(hi_env) : 0.95f;
+        lo_idx = (int)ceil(lo_frac * (float)qk) - 1;
+        hi_idx = (int)ceil(hi_frac * (float)qk) - 1;
+        if (lo_idx < 0) lo_idx = 0;
+        if (hi_idx >= qk) hi_idx = qk - 1;
+        inited = 1;
+    }
+
+    float v[qk];
     for (int i = 0; i < nb; i++) {
-        float min = FLT_MAX;
-        float max = -FLT_MAX;
-        for (int j = 0; j < qk; j++) {
-            const float v = x[i*qk + j];
-            if (v < min) min = v;
-            if (v > max) max = v;
-        }
+        for (int j = 0; j < qk; j++) v[j] = x[i*qk + j];
+        qsort(v, qk, sizeof(float), pq2_0m_float_cmp);
+        const float min = v[lo_idx];
+        const float max = v[hi_idx];
         const float d = (max - min) / 3.0f;
         const float id = d > 0.0f ? 1.0f / d : 0.0f;
 
