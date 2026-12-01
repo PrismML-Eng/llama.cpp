@@ -252,14 +252,46 @@ uint quantize_pq2_0m(float x)
 
 void quantize(uint dst_idx, uint src_idx)
 {
-    float vmin = 1.0f / 0.0f;
-    float vmax = -vmin;
-
+    float vmin;
+    float vmax;
+    #if defined(SET_ROWS)
+    // Outlier-aware (robust) block range, matching the CPU reference
+    // (quantize_row_pq2_0m_ref): instead of the full block range [min, max], use
+    // the percentile range [p_lo, p_hi] (p_lo/p_hi from push constants, default
+    // p5/p95, tunable via LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) so extreme values
+    // don't dominate the scale d. Values outside the range are clipped to the block
+    // boundaries. Dequant is unchanged: y = m + q * d.
+    float v[QUANT_K_PQ2_0M];
+    [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M; ++j) {
+        v[j] = float(data_s[src_idx + j]);
+    }
+    // insertion sort of the block (n = 128, one-time at KV store time)
+    for (int j = 1; j < QUANT_K_PQ2_0M; ++j) {
+        float key = v[j];
+        int i = j - 1;
+        while (i >= 0 && v[i] > key) {
+            v[i + 1] = v[i];
+            --i;
+        }
+        v[i + 1] = key;
+    }
+    // Guard the -1 against unsigned underflow (p=0 -> uint(0)-1u wraps to a huge value,
+    // which clamp() would then clamp to the max index). Matches the CPU reference, which
+    // uses signed int and clamps lo_idx < 0 -> 0. max(1u, ...) ensures the value before
+    // the subtraction is at least 1, so p=0 maps to index 0 (min), not 127 (max).
+    const uint lo_idx = uint(clamp(uint(max(1u, uint(ceil(p.param1 * float(QUANT_K_PQ2_0M))))) - 1u, 0u, uint(QUANT_K_PQ2_0M) - 1u));
+    const uint hi_idx = uint(clamp(uint(max(1u, uint(ceil(p.param2 * float(QUANT_K_PQ2_0M))))) - 1u, 0u, uint(QUANT_K_PQ2_0M) - 1u));
+    vmin = v[lo_idx];
+    vmax = v[hi_idx];
+    #else
+    vmin = 1.0f / 0.0f;
+    vmax = -vmin;
     [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M; ++j) {
         const float v = float(data_s[src_idx + j]);
         if (v < vmin) vmin = v;
         if (v > vmax) vmax = v;
     }
+    #endif
 
     const float d = (vmax - vmin) / 3.0f;
     const float id = d != 0.0f ? 1.0f / d : 0.0f;

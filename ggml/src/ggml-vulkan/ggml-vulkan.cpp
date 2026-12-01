@@ -10936,14 +10936,27 @@ void ggml_vk_set_rows(ggml_backend_vk_context * ctx, vk_context& subctx, const g
         return;
     }
 
-    ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_SET_ROWS, {
+    vk_op_binary_push_constants pc = {
         (uint32_t)ggml_nelements(src0),
         (uint32_t)src0->ne[0], (uint32_t)src0->ne[1], (uint32_t)src0->ne[2],(uint32_t)src0->ne[3], (uint32_t)src0->nb[0] / src0_type_size, (uint32_t)src0->nb[1] / src0_type_size, (uint32_t)src0->nb[2] / src0_type_size, (uint32_t)src0->nb[3] / src0_type_size,
         (uint32_t)src1->ne[0], (uint32_t)src1->ne[1], (uint32_t)src1->ne[2],(uint32_t)src1->ne[3], (uint32_t)src1->nb[0] / src1_type_size, (uint32_t)src1->nb[1] / src1_type_size, (uint32_t)src1->nb[2] / src1_type_size, (uint32_t)src1->nb[3] / src1_type_size,
         (uint32_t) dst->ne[0], (uint32_t) dst->ne[1], (uint32_t) dst->ne[2],(uint32_t) dst->ne[3], (uint32_t) dst->nb[0] /  dst_type_size, (uint32_t) dst->nb[1] /  dst_type_size, (uint32_t) dst->nb[2] /  dst_type_size, (uint32_t) dst->nb[3] /  dst_type_size,
         0,
         0.0f, 0.0f, 0,
-    });
+    };
+
+    // PQ2_0M KV-cache quantization uses an outlier-aware (robust) block range on the
+    // CPU (quantize_row_pq2_0m_ref). Keep the Vulkan device-side quantize in sync by
+    // passing the same [p_lo, p_hi] percentiles (LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) to
+    // the shader via the (otherwise unused) param1/param2 push-constant slots.
+    if (dst->type == GGML_TYPE_PQ2_0M) {
+        const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
+        const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
+        pc.param1 = lo_env ? (float)atof(lo_env) : 0.05f;
+        pc.param2 = hi_env ? (float)atof(hi_env) : 0.95f;
+    }
+
+    ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_SET_ROWS, std::move(pc));
 }
 
 void ggml_vk_silu_back(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
