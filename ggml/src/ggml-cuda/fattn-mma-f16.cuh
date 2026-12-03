@@ -383,7 +383,7 @@ static constexpr __device__ int ggml_cuda_fattn_mma_get_nstages(
 // for the worst case at graph allocation) and no full-cache conversion pass per micro-batch. cp.async cannot
 // dequantize, so these variants always run the single-stage register loader.
 static constexpr __host__ __device__ bool ggml_cuda_fattn_mma_kv_native(const ggml_type type_KV) {
-    return type_KV == GGML_TYPE_Q4_0 || type_KV == GGML_TYPE_Q8_0;
+    return type_KV == GGML_TYPE_Q4_0 || type_KV == GGML_TYPE_Q8_0 || type_KV == GGML_TYPE_PQ2_0M;
 }
 
 static __host__ int ggml_cuda_fattn_mma_get_nstages_kv(const int DKQ, const int DV, const int ncols1, const int ncols2, const int cc, const ggml_type type_KV) {
@@ -528,22 +528,39 @@ static __device__ __forceinline__ void flash_attn_ext_f16_store_q8_0_block(
     }
 }
 
-// Loads a [nbatch_fa x ne] tile of a q4_0 / q8_0 K or V cache and dequantizes it into the F16 shared tile, in the
+// Dequantize half of one pq2_0m block (64 weights = 16 bytes as 4 words), store 32 half2.
+static __device__ __forceinline__ void flash_attn_ext_f16_store_pq2_0m_half_block(
+        half2 * const __restrict__ dst, const float d, const float m,
+        const uint32_t q0, const uint32_t q1, const uint32_t q2, const uint32_t q3) {
+    const uint32_t q[4] = {q0, q1, q2, q3};
+#pragma unroll
+    for (int w = 0; w < 4; ++w) {
+        const uint32_t v = q[w];
+#pragma unroll
+        for (int b = 0; b < 4; ++b) {
+            const uint32_t byte = (v >> (b * 8)) & 0xFF;
+            const float y0 = m + d * float(int((byte     ) & 3));
+            const float y1 = m + d * float(int((byte >> 2) & 3));
+            const float y2 = m + d * float(int((byte >> 4) & 3));
+            const float y3 = m + d * float(int((byte >> 6) & 3));
+            dst[w * 8 + b * 2    ] = __floats2half2_rn(y0, y1);
+            dst[w * 8 + b * 2 + 1] = __floats2half2_rn(y2, y3);
+        }
+    }
+}
+
+// Loads a [nbatch_fa x ne] tile of a q4_0 / q8_0 / pq2_0m K or V cache and dequantizes it into the F16 shared tile, in the
 // same (possibly swizzled) layout the F16 loader produces. KV points at byte 0 of tile row 0, e0 / ne are the element
 // offset and count within a row (multiples of 64), stride_KV is the row stride in bytes. Each thread handles two
-// adjacent blocks (64 weights): a q4_0 pair is 36 bytes and a q8_0 pair 68 bytes, both 4-byte aligned at even block
-// offsets, so the pair is read as aligned 32-bit words and the odd block's bytes are realigned with byte permutes.
+// adjacent blocks (64 weights) for q4_0/q8_0, or half of one 128-element pq2_0m block (64 weights).
 template<ggml_type type_KV, int stride_tile, int nwarps, int nbatch_fa, bool oob_check>
 static __device__ __forceinline__ void flash_attn_ext_f16_load_tile_q(
         const char * const __restrict__ KV, half2 * const __restrict__ tile_KV,
         const int e0, const int ne, const int stride_KV, const int i_sup) {
-    static_assert(type_KV == GGML_TYPE_Q4_0 || type_KV == GGML_TYPE_Q8_0, "unsupported quantized K/V type");
+    static_assert(type_KV == GGML_TYPE_Q4_0 || type_KV == GGML_TYPE_Q8_0 || type_KV == GGML_TYPE_PQ2_0M, "unsupported quantized K/V type");
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     constexpr int nthreads  = nwarps*warp_size;
-    constexpr int bs        = 32;                                 // weights per block, both types
-    constexpr int ts        = type_KV == GGML_TYPE_Q4_0 ? 18 : 34; // bytes per block
-    constexpr int nwords    = 2*ts/4;                             // 32-bit words per block pair: 9 or 17
-    static_assert((2*ts) % 4 == 0, "block pair is not word aligned");
+    constexpr int bs        = 32; // half2 per 64-weight tile chunk
 
     const int pairs_per_row = ne / (2*bs);
     const int ntotal        = nbatch_fa * pairs_per_row;
@@ -551,14 +568,28 @@ static __device__ __forceinline__ void flash_attn_ext_f16_load_tile_q(
     for (int t = threadIdx.y*warp_size + threadIdx.x; t < ntotal; t += nthreads) {
         const int i  = t / pairs_per_row;
         const int p  = t - i*pairs_per_row;
-        half2 buf[bs]; // 2 blocks = 64 weights = 32 half2 per pair
+        half2 buf[bs]; // 64 weights = 32 half2 per chunk
 
         if (oob_check && i >= i_sup) {
 #pragma unroll
             for (int k = 0; k < bs; ++k) {
                 buf[k] = make_half2(0.0f, 0.0f);
             }
+        } else if constexpr (type_KV == GGML_TYPE_PQ2_0M) {
+            const int elem_off = e0 + p*(2*bs);
+            const int ib       = elem_off / QK_PQ2_0;
+            const int half_blk = (elem_off / (2*bs)) & 1;
+            const uint32_t * blk = (const uint32_t *) (KV + int64_t(i)*stride_KV + int64_t(ib)*sizeof(block_pq2_0m));
+            const uint32_t dm = __ldg(blk);
+            const float d = __half2float(__ushort_as_half((unsigned short) (dm & 0xFFFF)));
+            const float m = __half2float(__ushort_as_half((unsigned short) (dm >> 16)));
+            const uint32_t * qs_ptr = blk + 1 + half_blk * 4;
+            flash_attn_ext_f16_store_pq2_0m_half_block(
+                buf, d, m, __ldg(qs_ptr), __ldg(qs_ptr + 1), __ldg(qs_ptr + 2), __ldg(qs_ptr + 3));
         } else {
+            constexpr int ts     = type_KV == GGML_TYPE_Q4_0 ? 18 : 34; // bytes per 32-weight block
+            constexpr int nwords = 2*ts/4;                             // 32-bit words per block pair: 9 or 17
+            static_assert((2*ts) % 4 == 0, "block pair is not word aligned");
             const uint32_t * src = (const uint32_t *) (KV + int64_t(i)*stride_KV + ((e0 + p*2*bs)/bs)*ts);
             uint32_t w[nwords];
 #pragma unroll
@@ -2277,6 +2308,15 @@ DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(256, 256,  8, GGML_TYPE_Q8_0)
 DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(256, 256, 16, GGML_TYPE_Q8_0)
 DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(256, 256, 32, GGML_TYPE_Q8_0)
 DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(256, 256, 64, GGML_TYPE_Q8_0)
+
+DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(128, 128,  8, GGML_TYPE_PQ2_0M)
+DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(128, 128, 16, GGML_TYPE_PQ2_0M)
+DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(128, 128, 32, GGML_TYPE_PQ2_0M)
+DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(128, 128, 64, GGML_TYPE_PQ2_0M)
+DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(256, 256,  8, GGML_TYPE_PQ2_0M)
+DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(256, 256, 16, GGML_TYPE_PQ2_0M)
+DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(256, 256, 32, GGML_TYPE_PQ2_0M)
+DECL_FATTN_MMA_F16_CASE_KV_ALL_NCOLS2(256, 256, 64, GGML_TYPE_PQ2_0M)
 
 // Head sizes with in-place quantized K/V kernels (matches the instantiations above).
 static inline bool ggml_cuda_fattn_mma_kv_native_supported(const ggml_tensor * dst) {
