@@ -11,6 +11,45 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <unordered_map>
+
+#if defined(_WIN32)
+#    ifndef WIN32_LEAN_AND_MEAN
+#        define WIN32_LEAN_AND_MEAN
+#    endif
+#    ifndef NOMINMAX
+#        define NOMINMAX
+#    endif
+#    include <windows.h>
+#else
+#    include <sys/mman.h>
+#    include <unistd.h>
+#endif
+
+// Drop the memory-mapped file pages of experts that were just copied to a cache slot from the process working set.
+// The mapping is read-only and file backed, so the pages are simply read again on the next miss. Without this, every
+// expert ever copied stays resident and on unified-memory devices the working set grows to the whole model.
+static void moe_cache_release_pages(const void * ptr, size_t size) {
+    if (ptr == nullptr || size == 0) {
+        return;
+    }
+#if defined(_WIN32)
+    static const size_t page = [] {
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        return (size_t) si.dwPageSize;
+    }();
+#else
+    static const size_t page = (size_t) sysconf(_SC_PAGESIZE);
+#endif
+    const uintptr_t begin = (uintptr_t) ptr & ~(uintptr_t) (page - 1);
+    const uintptr_t end   = ((uintptr_t) ptr + size + page - 1) & ~(uintptr_t) (page - 1);
+#if defined(_WIN32)
+    // on pages that are not locked, VirtualUnlock removes them from the working set (it reports ERROR_NOT_LOCKED)
+    VirtualUnlock((LPVOID) begin, (SIZE_T) (end - begin));
+#else
+    madvise((void *) begin, end - begin, MADV_DONTNEED);
+#endif
+}
 #include <vector>
 
 namespace {
@@ -105,6 +144,9 @@ struct llama_moe_cache::impl {
 
     std::vector<int32_t> ids;
     std::vector<moe_cache_slru::fill> fills;
+    // host ranges copied to slots by the previous lookup; released once the backend has finished reading them
+    std::vector<std::pair<const void *, size_t>> pending_release;
+    bool                                         release_pages = getenv("LLAMA_MOE_CACHE_KEEP_PAGES") == nullptr;
 
     // slot maps in host memory
     ggml_context_ptr ctx_host;
@@ -566,6 +608,12 @@ struct llama_moe_cache::impl {
         ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
         ggml_backend_synchronize(backend);
 
+        // the synchronize above also finished the uploads of the previous lookup on this backend
+        for (const auto & r : pending_release) {
+            moe_cache_release_pages(r.first, r.second);
+        }
+        pending_release.clear();
+
         size_t n_hit = 0;
         if (!g.slru.plan(il, ids.data(), ids.size(), fills, n_hit)) {
             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
@@ -583,6 +631,10 @@ struct llama_moe_cache::impl {
                     n++;
                 }
                 ggml_backend_tensor_set_async(backend, bank, (const uint8_t *) w->data + fills[i].expert*expert_size, fills[i].slot*expert_size, n*expert_size);
+                if (release_pages && w->buffer && ggml_backend_buffer_is_host(w->buffer)) {
+                    pending_release.emplace_back((const uint8_t *) w->data + fills[i].expert * expert_size,
+                                                 n * expert_size);
+                }
                 bytes += n*expert_size;
                 i += n;
             }

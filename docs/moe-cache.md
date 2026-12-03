@@ -41,6 +41,11 @@ is enabled, the common tools and llama-bench:
 - keep the experts in the plain CPU buffer type (as `--no-repack --no-host`): repacked experts cannot be copied to
   the device as they are, and a pinned host buffer would hold a full copy of the experts.
 
+File pages read for a cache miss stay in the process working set until the OS trims them, and on some systems (for
+example Windows with an integrated GPU) they are not counted as available memory. After the copies of a lookup are
+complete, the cache releases those pages (`madvise(MADV_DONTNEED)` on POSIX, `VirtualUnlock` on Windows), so the
+working set does not grow toward the size of the file. Set `LLAMA_MOE_CACHE_KEEP_PAGES=1` to keep them.
+
 Peak memory footprint of `llama-completion -n 64` with a 32-expert model (734 MiB file, 651 MiB of experts, Metal):
 
 | configuration | peak footprint |
