@@ -7,6 +7,8 @@
 #include "ggml-cpp.h"
 
 #include <algorithm>
+#include <cinttypes>
+#include <cstdlib>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -54,7 +56,7 @@ struct llama_moe_cache::impl {
 
         // banks and their views
         ggml_context_ptr ctx;
-        ggml_backend_buffer_ptr buf;
+        std::vector<ggml_backend_buffer_ptr> bufs; // one per bank, so each fits in one device buffer
         size_t buf_size = 0;
     };
 
@@ -210,8 +212,6 @@ struct llama_moe_cache::impl {
         }
 
         // within a device the budget is split by the size of the experts, so each group caches the same fraction of its experts
-        std::vector<size_t> n_tensors(devices.size(), 0);
-        size_t n_tensors_host = 0;
         for (group & g : groups) {
             const device & d = devices[g.id];
             const int32_t n_expert  = g.ref[0]->ne[2];
@@ -225,6 +225,82 @@ struct llama_moe_cache::impl {
                     g.n_slots++;
                 }
             }
+        }
+
+        // the cache must fit in the free memory of the device, on integrated GPUs it shares the memory with the host
+        for (size_t id = 0; id < devices.size(); ++id) {
+            size_t need = 0;
+            for (const group & g : groups) {
+                if (g.id == (int32_t) id && g.n_slots > 0) {
+                    need += alloc_size(g, g.n_slots);
+                }
+            }
+            if (need == 0) {
+                continue;
+            }
+            size_t free = 0;
+            size_t total = 0;
+            ggml_backend_dev_memory(ggml_backend_get_device(devices[id].backend), &free, &total);
+            const size_t avail = (size_t) (0.9*free);
+            if (free > 0 && need > avail) {
+                const double scale = (double) avail/need;
+                LLAMA_LOG_WARN("%s: %s: the MoE cache needs %.2f MiB but the device reports %.2f MiB free, reducing the slots to %.0f%%\n",
+                    __func__, ggml_backend_buft_name(devices[id].buft), need/1024.0/1024.0, free/1024.0/1024.0, 100.0*scale);
+                for (group & g : groups) {
+                    if (g.id == (int32_t) id) {
+                        g.n_slots = (int32_t) (g.n_slots*scale);
+                    }
+                }
+            }
+        }
+
+        // a bank is one tensor, so it must fit in one buffer of the device: groups whose banks would be larger than the
+        // maximum buffer size are split into groups of fewer layers, each with its own banks and slot pool
+        {
+            std::vector<group> split_groups;
+            for (group & g : groups) {
+                size_t max_nb2 = 0;
+                for (const ggml_tensor * t : g.ref) {
+                    max_nb2 = std::max(max_nb2, (size_t) t->nb[2]);
+                }
+                size_t max_size = ggml_backend_buft_get_max_size(devices[g.id].buft);
+                if (const char * env = getenv("LLAMA_MOE_CACHE_MAX_BANK_MIB")) {
+                    // for testing the split on devices with large buffers
+                    max_size = std::min(max_size, (size_t) atoll(env)*1024*1024);
+                }
+                const int64_t max_bank  = std::max<int64_t>(1, (int64_t) (max_size/max_nb2) - 1); // one padding slot
+                const int64_t n_layer_g = g.layers.size();
+                if (g.n_slots <= max_bank) {
+                    split_groups.push_back(std::move(g));
+                    continue;
+                }
+                const double  per_layer = (double) g.n_slots/n_layer_g;
+                int64_t       chunk     = std::max<int64_t>(1, (int64_t) (max_bank/per_layer));
+                if (per_layer > max_bank) {
+                    LLAMA_LOG_WARN("%s: %.1f slots per layer do not fit in a buffer of %.2f MiB, using %" PRId64 " slots per layer\n",
+                        __func__, per_layer, max_size/1024.0/1024.0, max_bank);
+                }
+                for (int64_t i0 = 0; i0 < n_layer_g; i0 += chunk) {
+                    group sg;
+                    sg.id  = g.id;
+                    sg.ref = g.ref;
+                    for (int64_t i = i0; i < std::min(n_layer_g, i0 + chunk); ++i) {
+                        sg.layers.push_back(g.layers[i]);
+                        for (const ggml_tensor * t : llama_moe_cache_layer_experts(model.layers[g.layers[i]])) {
+                            sg.host_bytes += ggml_nbytes(t);
+                        }
+                    }
+                    sg.n_slots = (int32_t) std::min<int64_t>(max_bank, (int64_t) (per_layer*sg.layers.size()));
+                    split_groups.push_back(std::move(sg));
+                }
+            }
+            groups = std::move(split_groups);
+        }
+
+        std::vector<size_t> n_tensors(devices.size(), 0);
+        size_t n_tensors_host = 0;
+        for (group & g : groups) {
+            const int32_t n_expert = g.ref[0]->ne[2];
             if (g.n_slots < n_expert_used) {
                 LLAMA_LOG_WARN("%s: MoE cache budget is too small for %zu layers, they are not cached\n", __func__, g.layers.size());
                 g.n_slots = 0;
@@ -297,9 +373,9 @@ struct llama_moe_cache::impl {
                 if (!d.ctx) {
                     continue;
                 }
-                d.buf.reset(ggml_backend_buft_alloc_buffer(d.buft, 0));
+                d.bufs.emplace_back(ggml_backend_buft_alloc_buffer(d.buft, 0));
                 for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
-                    t->buffer = d.buf.get();
+                    t->buffer = d.bufs.back().get();
                 }
             }
             buf_host.reset(ggml_backend_buft_alloc_buffer(buft_host, 0));
@@ -307,16 +383,39 @@ struct llama_moe_cache::impl {
                 t->buffer = buf_host.get();
             }
         } else {
+            // one buffer per bank: a bank is at most the maximum buffer size of the device (see the group split above)
+            for (size_t ig = 0; ig < groups.size(); ++ig) {
+                const group & g = groups[ig];
+                device & d = devices[g.id];
+                for (ggml_tensor * bank : g.banks) {
+                    const size_t bank_size = ggml_backend_buft_get_alloc_size(d.buft, bank);
+                    LLAMA_LOG_INFO("%s: %10s MoE cache: allocating %8.2f MiB for %s\n", __func__,
+                        ggml_backend_buft_name(d.buft), bank_size/1024.0/1024.0, bank->name);
+                    ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(d.buft, bank_size);
+                    if (buf == nullptr) {
+                        throw std::runtime_error(format("failed to allocate %.2f MiB for the MoE cache bank %s", bank_size/1024.0/1024.0, bank->name));
+                    }
+                    d.bufs.emplace_back(buf);
+                    if (ggml_backend_tensor_alloc(buf, bank, ggml_backend_buffer_get_base(buf)) != GGML_STATUS_SUCCESS) {
+                        throw std::runtime_error("failed to allocate the MoE cache buffers");
+                    }
+                    ggml_backend_buffer_clear(buf, 0);
+                }
+            }
             for (device & d : devices) {
                 if (!d.ctx) {
                     continue;
                 }
-                d.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(d.ctx.get(), d.buft));
-                if (!d.buf) {
-                    throw std::runtime_error("failed to allocate the MoE cache buffers");
+                d.buf_size = 0;
+                for (const auto & buf : d.bufs) {
+                    d.buf_size += ggml_backend_buffer_get_size(buf.get());
                 }
-                ggml_backend_buffer_clear(d.buf.get(), 0);
-                d.buf_size = ggml_backend_buffer_get_size(d.buf.get());
+                // the views of the banks used by the layers
+                for (ggml_tensor * t = ggml_get_first_tensor(d.ctx.get()); t != nullptr; t = ggml_get_next_tensor(d.ctx.get(), t)) {
+                    if (t->view_src != nullptr && t->buffer == nullptr) {
+                        ggml_backend_view_init(t);
+                    }
+                }
             }
             buf_host.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_host.get(), buft_host));
             if (!buf_host) {
@@ -336,8 +435,8 @@ struct llama_moe_cache::impl {
 
         // as weights, the ops that read the banks run on the device and the slot maps are copied with the copy callback
         for (device & d : devices) {
-            if (d.buf) {
-                ggml_backend_buffer_set_usage(d.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            for (const auto & buf : d.bufs) {
+                ggml_backend_buffer_set_usage(buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
             }
         }
         ggml_backend_buffer_set_usage(buf_host.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -350,12 +449,22 @@ struct llama_moe_cache::impl {
             LLAMA_LOG_INFO("%s: %10s MoE cache size = %8.2f MiB for %.2f MiB of host experts\n", __func__,
                 ggml_backend_buft_name(d.buft), d.buf_size/1024.0/1024.0, d.host_bytes/1024.0/1024.0);
             for (const group & g : groups) {
-                if (g.id == (int32_t) id) {
-                    LLAMA_LOG_INFO("%s: %2zu layers, %s: %5d slots (%.1f per layer, %.1f%%)\n", __func__,
+                if (g.id == (int32_t) id && g.n_slots > 0) {
+                    LLAMA_LOG_INFO("%s: %2zu layers, %s: %5d slots (%.1f per layer, %.1f%%), banks:", __func__,
                         g.layers.size(), ggml_type_name(g.ref.back()->type), g.n_slots, (double) g.n_slots/g.layers.size(),
                         100.0*g.n_slots/(g.layers.size()*g.ref[0]->ne[2]));
+                    for (const ggml_tensor * bank : g.banks) {
+                        LLAMA_LOG_CONT(" %.2f", ggml_nbytes(bank)/1024.0/1024.0);
+                    }
+                    LLAMA_LOG_CONT(" MiB\n");
                 }
             }
+            size_t n_banks = 0;
+            for (const group & g : groups) {
+                n_banks += g.id == (int32_t) id ? g.banks.size() : 0;
+            }
+            LLAMA_LOG_INFO("%s: %10s MoE cache: %zu bank buffer(s), device maximum buffer size %.2f MiB, total %.2f MiB\n", __func__,
+                ggml_backend_buft_name(d.buft), n_banks, ggml_backend_buft_get_max_size(d.buft)/1024.0/1024.0, d.buf_size/1024.0/1024.0);
         }
     }
 
@@ -536,8 +645,8 @@ int64_t llama_moe_cache::copy_experts(ggml_backend_t backend, const ggml_tensor 
 std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown() const {
     std::map<ggml_backend_buffer_type_t, size_t> res;
     for (const auto & d : pimpl->devices) {
-        if (d.buf) {
-            res[ggml_backend_buffer_get_type(d.buf.get())] += d.buf_size;
+        if (!d.bufs.empty()) {
+            res[ggml_backend_buffer_get_type(d.bufs.front().get())] += d.buf_size;
         }
     }
     if (pimpl->buf_host) {

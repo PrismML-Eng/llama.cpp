@@ -60,6 +60,11 @@ weights to device memory, add their size.
 - Layers whose experts are all in host memory are grouped by device and expert layout (type, shape). Each group has
   one device bank per expert tensor with `n_slots` slots. The layers of a group share the slots, so
   `--moe-cache-slots N` gives a pool of `N * n_layers` slots that the layers use as needed.
+- A bank is one tensor, so it must fit in one device buffer. Groups whose banks would be larger than the maximum
+  buffer size of the device (`ggml_backend_buft_get_max_size`, for example 4 GiB on some Vulkan drivers) are split
+  into groups of fewer layers, each with its own banks and slots. Each bank gets its own buffer, and the log shows
+  every allocation and the total. The size of the cache is also capped at 90% of the free memory that the device
+  reports, so that on integrated GPUs it cannot take the memory the host needs.
 - Each cached layer has a slot map in host memory, an I32 tensor `[n_expert]` with the slot of each expert or -1.
   The graph looks up the slots of the selected experts with `GET_ROWS(slot_map, selected_experts)` on the GPU and runs
   the unchanged `MUL_MAT_ID` kernels on the bank with the slot ids instead of the expert ids.
