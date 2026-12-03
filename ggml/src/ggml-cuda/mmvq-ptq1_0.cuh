@@ -298,12 +298,12 @@ static constexpr __host__ __device__ int ptq1_0_pt_rows_per_item(const int ncols
     return ncols_dst <= 2 ? 4 : (ncols_dst <= 4 ? PTQ1_0_PT_ROWS_34 : 2);
 }
 
-static __host__ int ptq1_0_pt_rows_per_item_for_cc(const int ncols_dst, const int cc) {
+static __host__ int ptq1_0_pt_rows_per_item_for_cc(const int ncols_dst, const int cc, const bool has_gate) {
     if (ncols_dst == 1 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc == 860) {
         return PTQ1_0_PT_ROWS_1;
     }
-    // Use fewer rows per thread for two-column verification on sm_61.
-    if (ncols_dst == 2 && cc == GGML_CUDA_CC_DP4A) {
+    // Fused gate/up benefits from two rows on sm_61; standalone projections use four.
+    if (has_gate && ncols_dst == 2 && cc == GGML_CUDA_CC_DP4A) {
         return 2;
     }
     return ptq1_0_pt_rows_per_item(ncols_dst);
@@ -592,7 +592,7 @@ static bool mul_mat_vec_ptq1_0_pt_switch(
     }
     const int device = ggml_cuda_get_device();
     const int cc = ggml_cuda_info().devices[device].cc;
-    const int rows_per_item = ptq1_0_pt_rows_per_item_for_cc(ncols_dst, cc);
+    const int rows_per_item = ptq1_0_pt_rows_per_item_for_cc(ncols_dst, cc, fusion.gate != nullptr);
     const size_t smem = ptq1_0_pt_smem_bytes(ncols_x / QK_PTQ1_0, ncols_dst, nrows_x,
             rows_per_item, fusion.gate != nullptr);
     if (smem > ggml_cuda_info().devices[device].smpb) {
