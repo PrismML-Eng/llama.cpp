@@ -1724,8 +1724,11 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     mparams.lazy_mode = params.lazy_mode;
     mparams.tensor_split    = params.tensor_split;
     mparams.check_tensors   = params.check_tensors;
-    mparams.use_extra_bufts = !params.no_extra_bufts;
-    mparams.no_host         = params.no_host;
+    // the MoE cache copies experts from host memory as they are, so they must not be repacked for the CPU, and they stay
+    // in the CPU buffer type so that they are read from the memory map instead of being copied to pinned host memory
+    const bool moe_cache = params.moe_cache_size > 0 || params.moe_cache_slots > 0;
+    mparams.use_extra_bufts = !params.no_extra_bufts && !moe_cache;
+    mparams.no_host         = params.no_host || moe_cache;
 
     if (params.kv_overrides.empty()) {
         mparams.kv_overrides = NULL;
@@ -1801,6 +1804,7 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     // at least as long as it takes to call llama_init_from_model() with the returned cparams
     cparams.path_kv_mean_center = params.kv_mean_center_path.empty() ? nullptr : params.kv_mean_center_path.c_str();
     cparams.moe_cache_size = params.moe_cache_size;
+    cparams.moe_cache_slots = params.moe_cache_slots;
 
     return cparams;
 }

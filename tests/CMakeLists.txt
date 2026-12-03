@@ -186,6 +186,11 @@ llama_build(test-dspark-loop.cpp)
 # Requires a target/drafter pair; run manually.
 llama_build(test-dspark-real-eval.cpp)
 
+# MoE expert cache: slot planning unit test, and a logits comparison that needs a MoE model (run manually):
+#   test-moe-cache-logits <model.gguf> [n_gen] [small_slots]
+llama_build_and_test(test-moe-cache.cpp LABEL behavior)
+llama_build(test-moe-cache-logits.cpp)
+
 if (LLAMA_LLGUIDANCE)
     llama_build_and_test(test-grammar-llguidance.cpp  LABEL "main behavior"  ARGS ${PROJECT_SOURCE_DIR}/models/ggml-vocab-llama-bpe.gguf)
 endif ()
