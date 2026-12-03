@@ -27,7 +27,7 @@ llama_memory_recurrent::llama_memory_recurrent(
                  uint32_t   n_seq_max,
                  uint32_t   n_rs_seq,
     const layer_filter_cb & filter) : hparams(model.hparams), n_seq_max(n_seq_max) {
-    const int32_t n_layer = hparams.n_layer();
+    const int32_t n_layer = (int32_t) hparams.n_layer_cache_recr();
 
     head = 0;
     size = mem_size;
@@ -1028,7 +1028,7 @@ void llama_memory_recurrent::state_write_data(llama_io_write_i & io, const std::
     // ARC-LAB replay: with records pending the state is base + records; the header then says 2 (a reader without
     // replay rejects it as an incompatible S layout instead of loading a stale state), and the records follow S
     const uint32_t s_trans = rpl_pending > 0 ? 2 : 0;
-    const uint32_t n_layer = hparams.n_layer();
+    const uint32_t n_layer = hparams.n_layer_cache_recr();
 
     io.write(&s_trans, sizeof(s_trans));
     io.write(&n_layer, sizeof(n_layer));
@@ -1241,8 +1241,8 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
     io.read(&s_trans, sizeof(s_trans));
     io.read(&n_layer, sizeof(n_layer));
 
-    if (n_layer != hparams.n_layer()) {
-        LLAMA_LOG_ERROR("%s: mismatched layer count (%u instead of %u)\n", __func__, n_layer, hparams.n_layer());
+    if (n_layer != hparams.n_layer_cache_recr()) {
+        LLAMA_LOG_ERROR("%s: mismatched layer count (%u instead of %u)\n", __func__, n_layer, hparams.n_layer_cache_recr());
         return false;
     }
     if (cell_count > size) {
@@ -1411,7 +1411,7 @@ void llama_memory_recurrent::state_clear(llama_seq_id seq_id, uint32_t cell_head
         return;
     }
 
-    const uint32_t n_layer = hparams.n_layer();
+    const uint32_t n_layer = hparams.n_layer_cache_recr();
 
     for (uint32_t il = 0; il < n_layer; ++il) {
         if (r_l[il] != nullptr) {
