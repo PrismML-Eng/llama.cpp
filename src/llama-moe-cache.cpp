@@ -1,15 +1,16 @@
 #include "llama-moe-cache.h"
-#include "llama-moe-cache-slru.h"
-
-#include "llama-impl.h"
-#include "llama-model.h"
 
 #include "ggml-cpp.h"
+#include "llama-impl.h"
+#include "llama-model.h"
+#include "llama-moe-cache-slru.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cstdlib>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 
 #if defined(_WIN32)
@@ -50,7 +51,6 @@ static void moe_cache_release_pages(const void * ptr, size_t size) {
     madvise((void *) begin, end - begin, MADV_DONTNEED);
 #endif
 }
-
 // Ask the OS to read the memory-mapped file pages of the experts that are about to be copied to cache slots, all at
 // once, so that the copies do not fault them in one page at a time.
 struct moe_cache_range {
@@ -83,6 +83,37 @@ static void moe_cache_prefetch_pages(const std::vector<moe_cache_range> & ranges
         madvise((void *) begin, end - begin, MADV_WILLNEED);
     }
 #endif
+}
+
+// Read the pages of the ranges from several threads, so that the page faults are served in parallel.
+static void moe_cache_touch_pages(const std::vector<moe_cache_range> & ranges, int n_threads) {
+    if (ranges.empty() || n_threads <= 0) {
+        return;
+    }
+    const size_t        step = 4096;
+    std::atomic<size_t> sink{ 0 };
+    auto                work = [&](int ith) {
+        size_t acc = 0;
+        size_t k   = 0;
+        for (const auto & r : ranges) {
+            const auto * p = (const volatile uint8_t *) r.ptr;
+            for (size_t o = 0; o < r.size; o += step, ++k) {
+                if ((int) (k % n_threads) == ith) {
+                    acc += p[o];
+                }
+            }
+        }
+        sink += acc;
+    };
+    std::vector<std::thread> threads;
+    threads.reserve(n_threads - 1);
+    for (int i = 1; i < n_threads; ++i) {
+        threads.emplace_back(work, i);
+    }
+    work(0);
+    for (auto & t : threads) {
+        t.join();
+    }
 }
 
 #include <vector>
@@ -185,6 +216,8 @@ struct llama_moe_cache::impl {
     // misses of one lookup are read from the file together; LLAMA_MOE_CACHE_NO_PREFETCH=1 turns this off
     std::vector<moe_cache_range>                 prefetch_ranges;
     bool                                         prefetch_pages = getenv("LLAMA_MOE_CACHE_NO_PREFETCH") == nullptr;
+    // LLAMA_MOE_CACHE_TOUCH_THREADS=N also reads the missing pages from N threads before the copies (experimental)
+    int touch_threads = getenv("LLAMA_MOE_CACHE_TOUCH_THREADS") ? atoi(getenv("LLAMA_MOE_CACHE_TOUCH_THREADS")) : 0;
 
     // slot maps in host memory
     ggml_context_ptr ctx_host;
@@ -671,6 +704,7 @@ struct llama_moe_cache::impl {
                 }
             }
             moe_cache_prefetch_pages(prefetch_ranges);
+            moe_cache_touch_pages(prefetch_ranges, touch_threads);
         }
 
         // upload the missing experts, consecutive experts going to consecutive slots are uploaded together

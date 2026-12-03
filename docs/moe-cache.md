@@ -50,6 +50,8 @@ Before the copies of a lookup, the cache asks the OS to read all of its missing 
 (`PrefetchVirtualMemory` on Windows, `madvise(MADV_WILLNEED)` on POSIX), so the copies do not fault the pages in one
 at a time. On a 64 GB integrated GPU running a model larger than memory, this doubled the decode speed (cache misses
 are read from the file, so their read rate sets the speed). Set `LLAMA_MOE_CACHE_NO_PREFETCH=1` to turn it off.
+`LLAMA_MOE_CACHE_TOUCH_THREADS=N` (off by default) also reads the pages of the missing experts from N threads before
+the copies; on the same machine, 8 threads gave another 9% (3.41 to 3.71 tokens/s).
 
 Peak memory footprint of `llama-completion -n 64` with a 32-expert model (734 MiB file, 651 MiB of experts, Metal):
 
