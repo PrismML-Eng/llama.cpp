@@ -50,6 +50,41 @@ static void moe_cache_release_pages(const void * ptr, size_t size) {
     madvise((void *) begin, end - begin, MADV_DONTNEED);
 #endif
 }
+
+// Ask the OS to read the memory-mapped file pages of the experts that are about to be copied to cache slots, all at
+// once, so that the copies do not fault them in one page at a time.
+struct moe_cache_range {
+    const void * ptr;
+    size_t       size;
+};
+
+static void moe_cache_prefetch_pages(const std::vector<moe_cache_range> & ranges) {
+    if (ranges.empty()) {
+        return;
+    }
+#if defined(_WIN32)
+    std::vector<WIN32_MEMORY_RANGE_ENTRY> entries;
+    entries.reserve(ranges.size());
+    for (const auto & r : ranges) {
+        entries.push_back({ (PVOID) r.ptr, (SIZE_T) r.size });
+    }
+    // PrefetchVirtualMemory is available from Windows 8; look it up so that the binary still loads without it
+    using prefetch_fn = BOOL(WINAPI *)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+    static const prefetch_fn prefetch =
+        (prefetch_fn) (void *) GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory");
+    if (prefetch != nullptr) {
+        prefetch(GetCurrentProcess(), (ULONG_PTR) entries.size(), entries.data(), 0);
+    }
+#else
+    static const size_t page = (size_t) sysconf(_SC_PAGESIZE);
+    for (const auto & r : ranges) {
+        const uintptr_t begin = (uintptr_t) r.ptr & ~(uintptr_t) (page - 1);
+        const uintptr_t end   = ((uintptr_t) r.ptr + r.size + page - 1) & ~(uintptr_t) (page - 1);
+        madvise((void *) begin, end - begin, MADV_WILLNEED);
+    }
+#endif
+}
+
 #include <vector>
 
 namespace {
@@ -147,6 +182,9 @@ struct llama_moe_cache::impl {
     // host ranges copied to slots by the previous lookup; released once the backend has finished reading them
     std::vector<std::pair<const void *, size_t>> pending_release;
     bool                                         release_pages = getenv("LLAMA_MOE_CACHE_KEEP_PAGES") == nullptr;
+    // misses of one lookup are read from the file together; LLAMA_MOE_CACHE_NO_PREFETCH=1 turns this off
+    std::vector<moe_cache_range>                 prefetch_ranges;
+    bool                                         prefetch_pages = getenv("LLAMA_MOE_CACHE_NO_PREFETCH") == nullptr;
 
     // slot maps in host memory
     ggml_context_ptr ctx_host;
@@ -617,6 +655,22 @@ struct llama_moe_cache::impl {
         size_t n_hit = 0;
         if (!g.slru.plan(il, ids.data(), ids.size(), fills, n_hit)) {
             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
+        }
+
+        // start reading all missing experts from the file before the first copy waits for one of them
+        if (prefetch_pages) {
+            prefetch_ranges.clear();
+            for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+                const ggml_tensor * w = l.experts[ip];
+                if (w->buffer == nullptr || !ggml_backend_buffer_is_host(w->buffer)) {
+                    continue;
+                }
+                const size_t expert_size = w->nb[2];
+                for (const auto & f : fills) {
+                    prefetch_ranges.push_back({ (const uint8_t *) w->data + f.expert * expert_size, expert_size });
+                }
+            }
+            moe_cache_prefetch_pages(prefetch_ranges);
         }
 
         // upload the missing experts, consecutive experts going to consecutive slots are uploaded together

@@ -46,6 +46,11 @@ example Windows with an integrated GPU) they are not counted as available memory
 complete, the cache releases those pages (`madvise(MADV_DONTNEED)` on POSIX, `VirtualUnlock` on Windows), so the
 working set does not grow toward the size of the file. Set `LLAMA_MOE_CACHE_KEEP_PAGES=1` to keep them.
 
+Before the copies of a lookup, the cache asks the OS to read all of its missing experts at once
+(`PrefetchVirtualMemory` on Windows, `madvise(MADV_WILLNEED)` on POSIX), so the copies do not fault the pages in one
+at a time. On a 64 GB integrated GPU running a model larger than memory, this doubled the decode speed (cache misses
+are read from the file, so their read rate sets the speed). Set `LLAMA_MOE_CACHE_NO_PREFETCH=1` to turn it off.
+
 Peak memory footprint of `llama-completion -n 64` with a 32-expert model (734 MiB file, 651 MiB of experts, Metal):
 
 | configuration | peak footprint |
