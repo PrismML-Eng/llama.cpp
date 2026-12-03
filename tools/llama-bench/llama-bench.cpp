@@ -1278,7 +1278,8 @@ struct cmd_params_instance {
             mparams.devices = const_cast<ggml_backend_dev_t *>(devices.data());
         }
         mparams.split_mode    = split_mode;
-        mparams.load_mode     = load_mode;
+        // the MoE cache reads the experts from the memory map, also on devices that turn mmap off by default
+        mparams.load_mode     = use_moe_cache() && load_mode == LLAMA_LOAD_MODE_AUTO ? LLAMA_LOAD_MODE_MMAP : load_mode;
         mparams.lazy_mode     = lazy_mode;
         mparams.main_gpu      = main_gpu;
         mparams.tensor_split  = tensor_split.data();

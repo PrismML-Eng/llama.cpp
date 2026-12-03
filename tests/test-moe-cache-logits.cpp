@@ -86,6 +86,7 @@ run_result run(const char * path, bool host_experts, int32_t slots, int n_gen) {
         mparams.tensor_buft_overrides = overrides;
         mparams.use_extra_bufts       = false;
         mparams.no_host               = true;
+        mparams.load_mode             = LLAMA_LOAD_MODE_MMAP;
     }
     llama_model * model = llama_model_load_from_file(path, mparams);
     if (!model) {

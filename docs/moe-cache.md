@@ -29,9 +29,31 @@ shows the size of the pool, for example `MoE cache size = 9000.00 MiB for 60000.
 `40 layers, q4_0: 7680 slots (192.0 per layer, 75.0%)`. When the context is freed, the log shows the hit rate and the
 number of bytes uploaded.
 
-When the cache is enabled, the common tools and llama-bench load the experts in the plain CPU buffer type: CPU
-repacking is disabled (the cache copies the expert bytes as they are) and host (pinned) buffers are not used, so
-the experts are read from the memory map and are not copied into pinned memory.
+## Memory
+
+The backing store of the experts is the memory map of the GGUF file: read-only file pages that the OS can evict.
+The experts are never copied into allocated memory, so the memory used by the process is about the GPU weights +
+the slots (`n_slots * expert size`) + the KV cache and compute buffers, not the file size. For this, when the cache
+is enabled, the common tools and llama-bench:
+
+- load the model with `--load-mode mmap` if the load mode is `auto`. Some backends (for example Vulkan on integrated
+  GPUs) turn mmap off by default, and then every weight, including the host experts, is read into allocated memory.
+- keep the experts in the plain CPU buffer type (as `--no-repack --no-host`): repacked experts cannot be copied to
+  the device as they are, and a pinned host buffer would hold a full copy of the experts.
+
+Peak memory footprint of `llama-completion -n 64` with a 32-expert model (734 MiB file, 651 MiB of experts, Metal):
+
+| configuration | peak footprint |
+| --- | ---: |
+| all weights on the GPU (mmap) | 235 MiB |
+| experts in host memory, `--load-mode none` (experts read into allocated memory) | 1052 MiB |
+| cache, 8 slots per layer | 417 MiB |
+| cache, 16 slots per layer | 579 MiB |
+| cache, 32 slots per layer (every expert) | 902 MiB |
+| cache, 16 slots per layer, `--load-mode none` | 1395 MiB |
+
+On Metal the GPU weights are also used from the memory map, so the base is small; on backends that copy the GPU
+weights to device memory, add their size.
 
 ## Design
 

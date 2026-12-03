@@ -1724,11 +1724,17 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     mparams.lazy_mode = params.lazy_mode;
     mparams.tensor_split    = params.tensor_split;
     mparams.check_tensors   = params.check_tensors;
-    // the MoE cache copies experts from host memory as they are, so they must not be repacked for the CPU, and they stay
-    // in the CPU buffer type so that they are read from the memory map instead of being copied to pinned host memory
+    // the MoE cache reads the experts from the memory map of the model: they must not be repacked for the CPU (the
+    // cache copies them as they are) or copied to pinned host memory, and the model must be memory mapped even on
+    // devices that turn mmap off by default (integrated GPUs), otherwise every expert is read into allocated memory
     const bool moe_cache = params.moe_cache_size > 0 || params.moe_cache_slots > 0;
     mparams.use_extra_bufts = !params.no_extra_bufts && !moe_cache;
     mparams.no_host         = params.no_host || moe_cache;
+    if (moe_cache && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
+        mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+    } else if (moe_cache && params.load_mode != LLAMA_LOAD_MODE_MMAP && params.load_mode != LLAMA_LOAD_MODE_MMAP_MLOCK) {
+        LOG_WRN("%s: the MoE cache works best with a memory mapped model (--load-mode mmap): without it, all experts are read into memory\n", __func__);
+    }
 
     if (params.kv_overrides.empty()) {
         mparams.kv_overrides = NULL;
