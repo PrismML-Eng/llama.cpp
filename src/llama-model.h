@@ -18,6 +18,7 @@ struct llama_cparams;
 struct llama_ubatch;
 struct llama_model_loader;
 struct llama_model;
+struct llama_looped_adapter;
 
 // available models
 enum llm_type {
@@ -728,6 +729,8 @@ struct llama_model {
     llama_prec_policy prec_policy;
 
     llama_hadamard hdmd;
+
+    std::unique_ptr<llama_looped_adapter> looped;
 
     // see llama_model_set_attn_rot
     bool attn_rot = true;

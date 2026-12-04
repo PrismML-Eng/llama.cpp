@@ -47,8 +47,16 @@ bool llama_hparams::is_swa_any() const {
     return false;
 }
 
+uint32_t llama_hparams::map_cache_layer(uint32_t il) const {
+    if (il >= n_layer_all && il < n_layer_all_cache() && loop_core_end > loop_core_start) {
+        const uint32_t core_len = loop_core_end - loop_core_start;
+        return loop_core_start + ((il - n_layer_all) % core_len);
+    }
+    return il;
+}
+
 uint32_t llama_hparams::n_head(uint32_t il) const {
-    if (il < n_layer_all) {
+    if (il < n_layer_all_cache()) {
         return n_head_arr[il];
     }
 
@@ -56,7 +64,7 @@ uint32_t llama_hparams::n_head(uint32_t il) const {
 }
 
 uint32_t llama_hparams::n_head_kv(uint32_t il) const {
-    if (il < n_layer_all) {
+    if (il < n_layer_all_cache()) {
         return n_head_kv_arr[il];
     }
 
@@ -64,7 +72,7 @@ uint32_t llama_hparams::n_head_kv(uint32_t il) const {
 }
 
 uint32_t llama_hparams::n_ff(uint32_t il) const {
-    if (il < n_layer_all) {
+    if (il < n_layer_all_cache()) {
         return n_ff_arr[il];
     }
 
@@ -108,7 +116,7 @@ uint32_t llama_hparams::n_gqa(uint32_t il) const {
 }
 
 uint32_t llama_hparams::n_rot(uint32_t il) const {
-    if (il < n_layer_all) {
+    if (il < n_layer_all_cache()) {
         return is_swa(il) ? n_rot_swa : n_rot_full;
     }
 
@@ -138,7 +146,7 @@ uint32_t llama_hparams::n_embd_out() const {
 }
 
 uint32_t llama_hparams::n_embd_head_k(uint32_t il) const {
-    if (il < n_layer_all) {
+    if (il < n_layer_all_cache()) {
         return is_swa(il) ? n_embd_head_k_swa : n_embd_head_k_full;
     }
 
@@ -146,7 +154,7 @@ uint32_t llama_hparams::n_embd_head_k(uint32_t il) const {
 }
 
 uint32_t llama_hparams::n_embd_head_v(uint32_t il) const {
-    if (il < n_layer_all) {
+    if (il < n_layer_all_cache()) {
         return is_swa(il) ? n_embd_head_v_swa : n_embd_head_v_full;
     }
 
@@ -258,11 +266,11 @@ uint32_t llama_hparams::n_embd_s() const {
 }
 
 bool llama_hparams::is_recr(uint32_t il) const {
-    if (il < n_layer_all) {
+    if (il < n_layer_all_cache()) {
         return is_recr_impl[il];
     }
 
-    GGML_ABORT("%s: il (%u) out of bounds (n_layer_all: %u)\n", __func__, il, n_layer_all);
+    GGML_ABORT("%s: il (%u) out of bounds (n_layer_all_cache: %u)\n", __func__, il, n_layer_all_cache());
 }
 
 uint32_t llama_hparams::ple_conv_state() const {
@@ -288,11 +296,11 @@ uint32_t llama_hparams::n_pos_per_embd() const {
 }
 
 bool llama_hparams::is_swa(uint32_t il) const {
-    if (il < n_layer_all) {
+    if (il < n_layer_all_cache()) {
         return is_swa_impl[il];
     }
 
-    GGML_ABORT("%s: il (%u) out of bounds (n_layer_all: %u)\n", __func__, il, n_layer_all);
+    GGML_ABORT("%s: il (%u) out of bounds (n_layer_all_cache: %u)\n", __func__, il, n_layer_all_cache());
 }
 
 bool llama_hparams::is_mla() const {
@@ -338,15 +346,23 @@ bool llama_hparams::has_rope(uint32_t il) const {
         return false;
     }
 
-    if (il < n_layer_all) {
+    if (il < n_layer_all_cache()) {
         return rope_pattern[il] != 0;
     }
 
-    GGML_ABORT("%s: il (%u) out of bounds (n_layer_all: %u)\n", __func__, il, n_layer_all);
+    GGML_ABORT("%s: il (%u) out of bounds (n_layer_all_cache: %u)\n", __func__, il, n_layer_all_cache());
 }
 
 uint32_t llama_hparams::n_layer() const {
     return n_layer_all - n_layer_nextn;
+}
+
+uint32_t llama_hparams::n_layer_all_cache() const {
+    return n_layer_all + n_layer_loop_extra;
+}
+
+uint32_t llama_hparams::n_layer_cache_recr() const {
+    return n_layer_loop_extra > 0 ? n_layer_all_cache() : n_layer();
 }
 
 bool llama_hparams::use_mrope() const {

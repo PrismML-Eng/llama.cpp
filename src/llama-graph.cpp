@@ -114,6 +114,26 @@ bool llm_graph_input_dspark_logsnr::can_reuse(const llm_graph_params & params) {
     return feat && feat->ne[1] == params.ubatch.n_tokens;
 }
 
+void llm_graph_input_loop_cd::set_input(const llama_ubatch * ubatch) {
+    if (!omega_mask || !looped || !state || !ubatch) {
+        return;
+    }
+    const int64_t n_tokens = ubatch->n_tokens;
+    std::vector<float> mask((size_t) n_tokens, 0.0f);
+    state->compute_omega_mask(
+        *ubatch,
+        looped->think_start_id,
+        looped->think_end_id,
+        looped->cd_omega,
+        looped->cd_thinking,
+        mask.data());
+    ggml_backend_tensor_set(omega_mask, mask.data(), 0, mask.size() * sizeof(float));
+}
+
+bool llm_graph_input_loop_cd::can_reuse(const llm_graph_params & params) {
+    return omega_mask && omega_mask->ne[1] == params.ubatch.n_tokens && params.looped == looped;
+}
+
 void llm_graph_input_embd::set_input(const llama_ubatch * ubatch) {
     if (ubatch->token) {
         const int64_t n_tokens = ubatch->n_tokens;
@@ -1659,6 +1679,8 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     dspark_ctx_rows  (params.dspark_ctx_rows),
     dspark_ctx_width (params.dspark_ctx_width),
     hdmd             (params.hdmd),
+    looped           (params.looped),
+    loop_cd_state    (params.loop_cd_state),
     samplers         (params.samplers),
     cb_func          (params.cb),
     res              (params.res),
@@ -1748,6 +1770,17 @@ ggml_tensor * llm_graph_context::build_lora_mm(
 
         ab_cur = ggml_scale(ctx0, ab_cur, scale);
         res = ggml_add(ctx0, res, ab_cur);
+    }
+
+    if (loop_loras_cur != nullptr) {
+        auto it = loop_loras_cur->find(w);
+        if (it != loop_loras_cur->end() && it->second.a && it->second.b_eff) {
+            ggml_tensor * ab_cur = ggml_mul_mat(
+                    ctx0, it->second.b_eff,
+                    ggml_mul_mat(ctx0, it->second.a, cur)
+                    );
+            res = ggml_add(ctx0, res, ab_cur);
+        }
     }
 
     return res;
