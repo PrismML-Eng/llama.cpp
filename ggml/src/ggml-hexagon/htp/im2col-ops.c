@@ -306,11 +306,15 @@ static void FNAME(                                                              
     const HVX_Vector * table  = (const HVX_Vector *) scratch;                                    \
     float *            row    = scratch + (size_t) ng * 32;                                      \
     const uint64_t     region_bytes = (uint64_t) IC * Wb * sizeof(float);                         \
-    assert(region_bytes <= UINT32_MAX);                                                         \
+    assert(region_bytes > 0 && region_bytes <= UINT32_MAX);                                     \
+    if (region_bytes == 0 || region_bytes > UINT32_MAX) return;                                 \
     const uint32_t     region = (uint32_t) region_bytes;                                          \
                                                                                                  \
     for (uint32_t j = 0; j < nb; j++) {                                                          \
-        const uint32_t shift = j * (uint32_t) s0 * sizeof(float);                                \
+        const uint64_t row_shift = (uint64_t) j * (uint32_t) s0;                                \
+        assert(row_shift <= (region - 1) / sizeof(float));                                       \
+        if (row_shift > (region - 1) / sizeof(float)) return;                                    \
+        const uint32_t shift = (uint32_t) (row_shift * sizeof(float));                          \
         const size_t   base  = (size_t) ((const uint8_t *) srcb + shift);                        \
         const uint32_t mu    = region - shift - 1;                                               \
         for (uint32_t g = 0; g < ng; g++) {                                                      \
