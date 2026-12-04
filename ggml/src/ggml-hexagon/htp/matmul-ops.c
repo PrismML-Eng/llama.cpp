@@ -1353,7 +1353,7 @@ static void hvx_mm_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned 
             continue;
         }
 
-        const dma_addr_t src0_row = src0->data + cur_a * nb02;
+        const dma_addr_t src0_row = src0->data + (uint64_t) cur_a * nb02;
 
         const uint32_t tile_size = htp_tensor_get_tile_size(src0->type);
         const uint32_t aligned_tile_size = htp_tensor_get_tile_padded_size(src0->type);
@@ -1438,9 +1438,9 @@ static void hvx_mv_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned 
         }
         assert(eid >= 0 && eid < (int32_t) n_ids);
 
-        const dma_addr_t src0_row = src0->data + eid * nb02;
+        const dma_addr_t src0_row        = src0->data + (uint64_t) eid * nb02;
         const uint8_t * restrict act_col = (const uint8_t *) act_data;
-        float * restrict dst_row          = (float *) (dst->data + ie1 * nb1);
+        float * restrict dst_row         = (float *) (dst->data + (uint64_t) ie1 * nb1);
 
         const uint32_t tile_size = htp_tensor_get_tile_size(src0->type);
         const uint32_t aligned_tile_size = htp_tensor_get_tile_padded_size(src0->type);
@@ -1526,9 +1526,9 @@ static void hvx_mv_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
             const uint32_t src0_end_row   = MIN(src0_start_row + src0_nrows_per_hvx, end_row);
             if (src0_start_row >= src0_end_row) continue;
 
-            const dma_addr_t src0_row = src_w->data + eid * src_w->nb[2];
+            const dma_addr_t src0_row        = src_w->data + (uint64_t) eid * src_w->nb[2];
             const uint8_t * restrict act_col = (const uint8_t *) act_data;
-            float * restrict dst_row = (float *) (dst->data + ie1 * dst->nb[1]);
+            float * restrict dst_row         = (float *) (dst->data + (uint64_t) ie1 * dst->nb[1]);
 
             const uint32_t tile_size = htp_tensor_get_tile_size(src_w->type);
             const uint32_t aligned_tile_size = htp_tensor_get_tile_padded_size(src_w->type);
@@ -1618,7 +1618,7 @@ static void hvx_mm_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
             const uint32_t src0_end_row   = MIN(src0_start_row + src0_nrows_per_hvx, end_row);
             if (src0_start_row >= src0_end_row) continue;
 
-            const dma_addr_t src0_row = src_w->data + cur_a * src_w->nb[2];
+            const dma_addr_t src0_row = src_w->data + (uint64_t) cur_a * src_w->nb[2];
 
             const uint32_t tile_size = htp_tensor_get_tile_size(src_w->type);
             const uint32_t aligned_tile_size = htp_tensor_get_tile_padded_size(src_w->type);
@@ -2790,7 +2790,7 @@ static int hmx_mm_2d_f32(struct htp_context *ctx,
 
             // Main loop: pop A_i -> dequantize A_i -> push A_{i+2} -> submit C_i -> wait C_{i-1} and store D_{i-1}
             for (int i = 0; i < n_chunk_cnt; ++i) {
-                const size_t nc    = i * n_chunk_n_cols;
+                const size_t nc    = (size_t) i * n_chunk_n_cols;
                 const size_t nc_p2 = nc + 2 * n_chunk_n_cols;
 
                 const size_t n_cols    = hex_smin(n - nc, n_chunk_n_cols);
@@ -2822,7 +2822,7 @@ static int hmx_mm_2d_f32(struct htp_context *ctx,
                 // 5. wait C_{i-1} and store D_{i-1} (multi-thread HVX, parallel with C_i)
                 if (i > 0) {
                     hmx_queue_pop(ctx->hmx_queue);
-                    const size_t nc_prev = (i - 1) * n_chunk_n_cols;
+                    const size_t nc_prev        = (size_t) (i - 1) * n_chunk_n_cols;
                     const size_t n_cols_prev = hex_smin(n - nc_prev, n_chunk_n_cols);
                     float *output_chunk = dst + (mr * dst_stride + nc_prev);
                     const float *bias_chunk = has_bias ? (vtcm_bias + mr * src2_stride + nc_prev) : NULL;
@@ -2835,7 +2835,7 @@ static int hmx_mm_2d_f32(struct htp_context *ctx,
 
             // Epilogue: wait C_{last} and store D_{last}
             hmx_queue_pop(ctx->hmx_queue);
-            const size_t nc_last = (n_chunk_cnt - 1) * n_chunk_n_cols;
+            const size_t nc_last        = (size_t) (n_chunk_cnt - 1) * n_chunk_n_cols;
             const size_t n_cols_last = hex_smin(n - nc_last, n_chunk_n_cols);
             float *output_chunk = dst + (mr * dst_stride + nc_last);
             const float *bias_chunk = has_bias ? (vtcm_bias + mr * src2_stride + nc_last) : NULL;
@@ -3091,7 +3091,7 @@ static int hmx_mm_nx_2d_f32(struct htp_ops_context * octx, const struct htp_mm_k
                 }
 
                 for (int i = 0; i < n_chunk_cnt; ++i) {
-                    const size_t nc    = i * n_chunk_n_cols;
+                    const size_t nc    = (size_t) i * n_chunk_n_cols;
                     const size_t nc_p2 = nc + 2 * n_chunk_n_cols;
 
                     const size_t n_cols    = hex_smin(n - nc, n_chunk_n_cols);
@@ -3118,7 +3118,7 @@ static int hmx_mm_nx_2d_f32(struct htp_ops_context * octx, const struct htp_mm_k
 
                     if (i > 0) {
                         hmx_queue_pop(ctx->hmx_queue);
-                        const size_t nc_prev = (i - 1) * n_chunk_n_cols;
+                        const size_t nc_prev        = (size_t) (i - 1) * n_chunk_n_cols;
                         const size_t n_cols_prev = hex_smin(n - nc_prev, n_chunk_n_cols);
                         float *output_chunk = dst_ptr + (mr * dst_stride + nc_prev);
                         int chunk_dst_cols = dst_cols - (int)nc_prev;
@@ -3129,7 +3129,7 @@ static int hmx_mm_nx_2d_f32(struct htp_ops_context * octx, const struct htp_mm_k
                 }
 
                 hmx_queue_pop(ctx->hmx_queue);
-                const size_t nc_last = (n_chunk_cnt - 1) * n_chunk_n_cols;
+                const size_t nc_last        = (size_t) (n_chunk_cnt - 1) * n_chunk_n_cols;
                 const size_t n_cols_last = hex_smin(n - nc_last, n_chunk_n_cols);
                 float *output_chunk = dst_ptr + (mr * dst_stride + nc_last);
                 int chunk_dst_cols = dst_cols - (int)nc_last;
@@ -3852,17 +3852,11 @@ static int hmx_mm_op_matmul_id(
         }
         if (m_start >= m_end) continue;
 
-        int ret = hmx_mm_id_2d_f32(octx->ctx, octx->ctx->dma[0], (float*) dst->data, (float*) act->data,
-                                   src0->data + cur_a * nb02,
-                                   cne1, ne00, ne01,
-                                   ne10,
-                                   ne11,
-                                   nb11, nb12,
-                                   nb1, nb2,
-                                   (int) src0->nb[1], (int) src0->type,
-                                   kparams->tile_size, kparams->aligned_tile_size,
-                                   matrix_rows, cur_a, mmctx->mapping_stride,
-                                   m_start, m_end, (int) octx->n_hvx);
+        int ret =
+            hmx_mm_id_2d_f32(octx->ctx, octx->ctx->dma[0], (float *) dst->data, (float *) act->data,
+                             src0->data + (uint64_t) cur_a * nb02, cne1, ne00, ne01, ne10, ne11, nb11, nb12, nb1, nb2,
+                             (int) src0->nb[1], (int) src0->type, kparams->tile_size, kparams->aligned_tile_size,
+                             matrix_rows, cur_a, mmctx->mapping_stride, m_start, m_end, (int) octx->n_hvx);
         if (ret != 0) {
             FARF(ERROR, "HMX matmul failed for expert %u, error %d\n", cur_a, ret);
             return HTP_STATUS_NO_SUPPORT;
@@ -4017,17 +4011,12 @@ static int hmx_mm_op_matmul_id_nx(
             const struct htp_tensor * restrict dst   = octx->dsts[p];
             if (!src_w || !dst) continue;
 
-            int ret = hmx_mm_id_2d_f32(octx->ctx, octx->ctx->dma[0], (float*) dst->data, (float*) act->data,
-                                       src_w->data + cur_a * src_w->nb[2],
-                                       cne1, src_w->ne[0], src_w->ne[1],
-                                       act->ne[0],
-                                       act->ne[1],
-                                       act->nb[1], act->nb[2],
-                                       dst->nb[1], dst->nb[2],
-                                       (int) src_w->nb[1], (int) src_w->type,
-                                       kparams->tile_size, kparams->aligned_tile_size,
-                                       matrix_rows, cur_a, mmctx->mapping_stride,
-                                       m_start, m_end, (int) octx->n_hvx);
+            int ret =
+                hmx_mm_id_2d_f32(octx->ctx, octx->ctx->dma[0], (float *) dst->data, (float *) act->data,
+                                 src_w->data + (uint64_t) cur_a * src_w->nb[2], cne1, src_w->ne[0], src_w->ne[1],
+                                 act->ne[0], act->ne[1], act->nb[1], act->nb[2], dst->nb[1], dst->nb[2],
+                                 (int) src_w->nb[1], (int) src_w->type, kparams->tile_size, kparams->aligned_tile_size,
+                                 matrix_rows, cur_a, mmctx->mapping_stride, m_start, m_end, (int) octx->n_hvx);
             if (ret != 0) {
                 FARF(ERROR, "HMX matmul ID NX failed for expert %u weight %u, error %d\n", cur_a, p, ret);
                 return HTP_STATUS_NO_SUPPORT;
@@ -4278,7 +4267,7 @@ static int htp_mmid_prepare_mapping(
         const size_t matrix_row_counts_size = n_as * sizeof(uint32_t);
         assert(octx->ctx->ddr_spad_size >= matrix_row_counts_size);
 
-        hex_l2fetch_block((const void *) ids->data, ids->ne[1] * ids->nb[1]);
+        hex_l2fetch_block((const void *) ids->data, (size_t) ids->ne[1] * ids->nb[1]);
 
         hvx_splat_u(matrix_row_counts, Q6_V_vzero(), n_as, sizeof(uint32_t));
         n_skipped = scan_expert_ids(ids, n_ids, n_as, matrix_row_counts, NULL, 0);
@@ -4286,7 +4275,7 @@ static int htp_mmid_prepare_mapping(
         uint32_t max_count = hvx_reduce_max_i32((const uint8_t *) matrix_row_counts, n_as);
         mapping_stride = max_count > 0 ? max_count : 1;
 
-        size_t matrix_row_map_size  = n_as * mapping_stride * sizeof(struct mmid_row_mapping);
+        size_t       matrix_row_map_size = (size_t) n_as * mapping_stride * sizeof(struct mmid_row_mapping);
         const size_t total_map_size = matrix_row_counts_size + matrix_row_map_size;
 
         if (total_map_size > octx->ctx->ddr_spad_size) {

@@ -2205,8 +2205,12 @@ static bool htp_kparams_solve_ssm_conv(
     if (n_t == 1) {
         kparams->d_inner_tile = d_inner_per_hvx;
     } else {
-        const uint32_t src1_raw_bytes    = hex_round_up(d_inner_per_hvx * d_conv * sizeof(float), 128) + 128;
-        const uint32_t src1_T_bytes      = hex_round_up(d_conv * d_inner_per_hvx * sizeof(float), 128);
+        const size_t src1_bytes = (size_t) d_inner_per_hvx * d_conv * sizeof(float);
+        if (src1_bytes > UINT32_MAX - 255) {
+            return false;
+        }
+        const uint32_t src1_raw_bytes    = hex_round_up((uint32_t) src1_bytes, 128) + 128;
+        const uint32_t src1_T_bytes      = hex_round_up((uint32_t) src1_bytes, 128);
         const uint32_t vtcm_src1_per_hvx = src1_raw_bytes + src1_T_bytes;
 
         const size_t   vtcm_budget     = (vtcm_size > 0 ? vtcm_size / n_hvx : (1024 * 1024));
@@ -2493,7 +2497,7 @@ static bool htp_kparams_solve_pool_2d(
     const uint32_t src_y            = is_pool_1d ? 1 : (uint32_t) src0->ne[1];
     const uint32_t dst_x            = (uint32_t) dst->ne[0];
     const uint32_t dst_y            = is_pool_1d ? 1 : (uint32_t) dst->ne[1];
-    const uint32_t dst_plane_bytes  = dst_x * dst_y * sizeof(float);
+    const uint32_t dst_plane_bytes  = (uint32_t) ((size_t) dst_x * dst_y * sizeof(float));
     const uint32_t planes           = (uint32_t) (is_pool_1d
         ? (uint64_t) src0->ne[1] * (uint64_t) src0->ne[2] * (uint64_t) src0->ne[3]
         : (uint64_t) src0->ne[2] * (uint64_t) src0->ne[3]);
@@ -2662,8 +2666,13 @@ bool htp_kparams_solve_upscale(
     n_hvx = (std::min)(n_hvx, total_chunks > 0 ? total_chunks : 1);
     htp_upscale_vtcm_layout_build(&layout, src_x, src_y, dst_x, dst_y, dst_nrows_per_chunk, inv_sf1, filter_radius1, n_hvx);
 
-    const uint32_t slice_dst_bytes = dst_x * dst_y * sizeof(float);
-    const uint32_t chunk_dst_bytes = dst_x * dst_nrows_per_chunk * sizeof(float);
+    const size_t slice_dst_bytes_64 = (size_t) dst_x * dst_y * sizeof(float);
+    const size_t chunk_dst_bytes_64 = (size_t) dst_x * dst_nrows_per_chunk * sizeof(float);
+    if (slice_dst_bytes_64 > UINT32_MAX || chunk_dst_bytes_64 > UINT32_MAX) {
+        return false;
+    }
+    const uint32_t slice_dst_bytes = (uint32_t) slice_dst_bytes_64;
+    const uint32_t chunk_dst_bytes = (uint32_t) chunk_dst_bytes_64;
     const bool     dst_contig      = (dst->nb[1] == (size_t) dst_x * sizeof(float)) &&
                                      (dst_z <= 1 || dst->nb[2] == (size_t) dst_y * dst->nb[1]) &&
                                      (dst_w <= 1 || dst->nb[3] == (size_t) dst_z * dst->nb[2]);
@@ -3509,7 +3518,12 @@ static bool htp_kparams_solve_pad(
     const uint32_t n_hvx          = (std::min)(htp_session_n_hvx(sess), max_hvx);
 
     struct htp_pad_vtcm_layout layout;
-    htp_pad_vtcm_layout_build(&layout, (uint32_t) src0->ne[0] * type_size, (uint32_t) dst->ne[0] * type_size, n_hvx);
+    const size_t               src_row_bytes = (size_t) src0->ne[0] * type_size;
+    const size_t               dst_row_bytes = (size_t) dst->ne[0] * type_size;
+    if (src_row_bytes > UINT32_MAX || dst_row_bytes > UINT32_MAX) {
+        return false;
+    }
+    htp_pad_vtcm_layout_build(&layout, (uint32_t) src_row_bytes, (uint32_t) dst_row_bytes, n_hvx);
 
     const bool use_dma = (src0->nb[0] == type_size) && (src0->ne[0] >= 512) &&
                          (htp_session_vtcm_size(sess) >= layout.total_bytes);
@@ -4094,7 +4108,8 @@ static bool htp_kparams_conv2d_win(
         return false;
     }
 
-    const bool w_rows = src0->nb[0] == es && (KH == 1 || src0->nb[1] == KW * es) && (Cin == 1 || src0->nb[2] == KW * KH * es);
+    const bool w_rows = src0->nb[0] == es && (KH == 1 || src0->nb[1] == (size_t) KW * es) &&
+                        (Cin == 1 || src0->nb[2] == (size_t) KW * KH * es);
     const bool co_c   = (Cout == 1 || src0->nb[3] == es) && (Cin == 1 || src0->nb[2] >= (std::min)(Cout, 32u) * es);
     if (!w_rows && !co_c) {
         return false;
@@ -4380,13 +4395,16 @@ static bool htp_kparams_conv2d_tiled(
     const bool   whcn   = g.is3d || src1->nb[0] == sizeof(float);
     const bool   cwhn   = !whcn && src1->nb[2] == sizeof(float) && src1->nb[0] == g.Cin * sizeof(float);
     const bool   co_c   = g.Cout == 1 || src0->nb[3] == g.es;
-    const bool   w_rows = g.is3d || (whcn && src0->nb[0] == g.es && (g.KH == 1 || src0->nb[1] == g.KW * g.es) && (g.Cin == 1 || src0->nb[2] == g.KW * g.KH * g.es));
+    const bool w_rows = g.is3d || (whcn && src0->nb[0] == g.es && (g.KH == 1 || src0->nb[1] == (size_t) g.KW * g.es) &&
+                                   (g.Cin == 1 || src0->nb[2] == (size_t) g.KW * g.KH * g.es));
     const size_t ks     = whcn ? src0->nb[0] : src0->nb[2];
     bool         kmajor = false;
     if (whcn) {
-        kmajor = co_c && ks >= g.Cout * g.es && (g.KH == 1 || src0->nb[1] == g.KW * ks) && (g.Cin == 1 || src0->nb[2] == g.KW * g.KH * ks);
+        kmajor = co_c && ks >= (size_t) g.Cout * g.es && (g.KH == 1 || src0->nb[1] == (size_t) g.KW * ks) &&
+                 (g.Cin == 1 || src0->nb[2] == (size_t) g.KW * g.KH * ks);
     } else if (cwhn) {
-        kmajor = co_c && ks >= g.Cout * g.es && src0->nb[0] == g.Cin * ks && (g.KH == 1 || src0->nb[1] == g.KW * g.Cin * ks);
+        kmajor = co_c && ks >= (size_t) g.Cout * g.es && src0->nb[0] == (size_t) g.Cin * ks &&
+                 (g.KH == 1 || src0->nb[1] == (size_t) g.KW * g.Cin * ks);
     }
     if (!w_rows && !kmajor) {
         return false;
@@ -4684,7 +4702,11 @@ static bool htp_kparams_solve_conv2d_dw(
         return false;
     }
 
-    const uint32_t w_size = (uint32_t) (kw * kh * c * ggml_type_size(src0->type));
+    const size_t w_size_64 = (size_t) kw * kh * c * ggml_type_size(src0->type);
+    if (w_size_64 > UINT32_MAX) {
+        return false;
+    }
+    const uint32_t w_size = (uint32_t) w_size_64;
 
     uint32_t max_hvx_sess = (uint32_t) htp_session_n_hvx(sess);
     uint32_t oh_chunk = oh_u;
@@ -4949,7 +4971,7 @@ static bool htp_kparams_solve_dsv4_hc_pre_impl(
     while (block_chunks > 16) {
         const uint32_t stride = block_chunks * 128;
         const uint32_t buf_sz = n_rows * stride;
-        if (2 * buf_sz * kparams->n_hvx <= vtcm_budget) {
+        if ((size_t) 2 * buf_sz * kparams->n_hvx <= vtcm_budget) {
             break;
         }
         block_chunks /= 2;
@@ -5152,7 +5174,7 @@ static bool htp_kparams_solve_dsv4_hc_post_impl(
     while (block_chunks > 16) {
         const uint32_t stride = block_chunks * 128;
         const uint32_t buf_sz = HTP_DSV4_HC_POST_ROWS * stride;
-        if (2 * buf_sz * kparams->n_hvx <= vtcm_budget) {
+        if ((size_t) 2 * buf_sz * kparams->n_hvx <= vtcm_budget) {
             break;
         }
         block_chunks /= 2;

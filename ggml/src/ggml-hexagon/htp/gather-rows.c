@@ -363,7 +363,7 @@ int htp_gather_rows(
         return HTP_STATUS_INVAL_PARAMS;
     }
 
-    assert(kparams->slice * octx->n_hvx <= octx->ctx->vtcm_size);
+    assert((size_t) kparams->slice * octx->n_hvx <= octx->ctx->vtcm_size);
 
     const uint32_t total_rows = kparams->total_rows;
     uint32_t r_start = 0;

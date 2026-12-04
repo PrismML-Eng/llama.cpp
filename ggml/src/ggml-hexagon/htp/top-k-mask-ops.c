@@ -273,17 +273,20 @@ static inline uint32_t top_k_mask_push_rowin(const struct htp_top_k_mask_context
     const struct htp_tensor *                   extra = octx->src[4];
 
     const uint32_t tk_bytes = kp->n_top * sizeof(int32_t);
-    dma_queue_push(dma_q, dma_make_data(slot, top_k->data + r * kp->u.rows.rs_top), tk_bytes, tk_bytes, tk_bytes, 1);
+    dma_queue_push(dma_q, dma_make_data(slot, top_k->data + (uint64_t) r * kp->u.rows.rs_top), tk_bytes, tk_bytes,
+                   tk_bytes, 1);
     uint32_t n = 1;
 
     if (kp->flags & HTP_TOP_K_MASK_HAS_EXTRA) {
         const uint32_t ex_bytes = kp->n_extra * sizeof(int32_t);
-        dma_queue_push(dma_q, dma_make_data(slot + tctx->off_extra, extra->data + r * kp->u.rows.rs_extra), ex_bytes, ex_bytes, ex_bytes, 1);
+        dma_queue_push(dma_q, dma_make_data(slot + tctx->off_extra, extra->data + (uint64_t) r * kp->u.rows.rs_extra),
+                       ex_bytes, ex_bytes, ex_bytes, 1);
         n++;
     }
 
     if (kp->flags & HTP_TOP_K_MASK_HAS_SCORE) {
-        dma_queue_push(dma_q, dma_make_data(slot + tctx->off_score, score->data + r * kp->u.rows.rs_score), kp->score_bytes, kp->score_bytes, kp->score_bytes, 1);
+        dma_queue_push(dma_q, dma_make_data(slot + tctx->off_score, score->data + (uint64_t) r * kp->u.rows.rs_score),
+                       kp->score_bytes, kp->score_bytes, kp->score_bytes, 1);
         n++;
     }
 

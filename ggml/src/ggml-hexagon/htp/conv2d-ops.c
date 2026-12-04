@@ -242,8 +242,9 @@ static void conv2d_hmx_wpack_thread(const htp_thread_t * th, unsigned int nth, u
         for (uint32_t i = 0; i < 2 && i * WK < k_pad; i++) {
             const uint32_t kc = i * WK;
             const uint32_t kv = MIN(WK, K - kc);
-            dma_queue_push(dmaq, dma_make_data(wdma[i], kernel->data + (size_t) co0 * hc->g->w_nb_co + (size_t) kc * es),
-                           WK * es, hc->g->w_nb_co, kv * es, nco);
+            dma_queue_push(dmaq,
+                           dma_make_data(wdma[i], kernel->data + (size_t) co0 * hc->g->w_nb_co + (size_t) kc * es),
+                           (size_t) WK * es, hc->g->w_nb_co, (size_t) kv * es, nco);
         }
 
         for (uint32_t kc = 0; kc < k_pad; kc += WK) {
@@ -276,8 +277,9 @@ static void conv2d_hmx_wpack_thread(const htp_thread_t * th, unsigned int nth, u
             const uint32_t next_kc = kc + 2 * WK;
             if (next_kc < k_pad) {
                 const uint32_t next_kv = MIN(WK, K - next_kc);
-                dma_queue_push(dmaq, dma_make_data(wdma[bi], kernel->data + (size_t) co0 * hc->g->w_nb_co + (size_t) next_kc * es),
-                               WK * es, hc->g->w_nb_co, next_kv * es, nco);
+                dma_queue_push(
+                    dmaq, dma_make_data(wdma[bi], kernel->data + (size_t) co0 * hc->g->w_nb_co + (size_t) next_kc * es),
+                    (size_t) WK * es, hc->g->w_nb_co, (size_t) next_kv * es, nco);
             }
             bi ^= 1;
         }
@@ -583,7 +585,7 @@ static void conv2d_hmx_pack_tile_cwhn(__fp16 * restrict dst, const __fp16 * rest
                     roff += SR;
                     goff = roff;
                 } else {
-                    goff += d0 * Cin;
+                    goff += (size_t) d0 * Cin;
                 }
             }
         }
@@ -651,7 +653,7 @@ static inline void conv2d_hmx_wpack_kmajor_dma(const struct htp_conv2d_hmx_conte
     const uint32_t KG = hc->kp->tiled.k_group;
     if (task->nk > 0) {
         const dma_addr_t src = kernel->data + ((size_t) task->g * KG + task->kc) * ks + (size_t) (hc->rt0 + task->rt) * 32 * es;
-        dma_queue_push(dmaq, dma_make_data(wraw, src), 64 * es, ks, task->nco * es, task->nk);
+        dma_queue_push(dmaq, dma_make_data(wraw, src), 64 * es, ks, (size_t) task->nco * es, task->nk);
     } else {
         dma_queue_push(dmaq, dma_make_data(wraw, 0), 0, 0, 0, 0);
     }
@@ -1273,7 +1275,8 @@ static inline uint32_t conv2d_hmx_win_wpack_kmajor_dma(const struct htp_conv2d_w
     for (uint32_t t = 0; t < task->nt; t++) {
         const dma_addr_t src = kernel->data + (size_t) kw * kernel->nb[0] + (size_t) kh * kernel->nb[1] +
                                (size_t) task->c0 * kernel->nb[2] + (size_t) task->co0 * es;
-        dma_queue_push(dmaq, dma_make_data(raw + (size_t) t * 32 * VLEN, src), VLEN, kernel->nb[2], task->nco * es, task->nc);
+        dma_queue_push(dmaq, dma_make_data(raw + (size_t) t * 32 * VLEN, src), VLEN, kernel->nb[2],
+                       (size_t) task->nco * es, task->nc);
         if (++kw == KW) {
             kw = 0;
             kh++;
@@ -2290,7 +2293,7 @@ static int conv2d_hmx_win(struct htp_ops_context * octx, const struct htp_conv2d
         }
     }
 
-    wctx.live[0] = (uint8_t *) octx->ctx->ddr_spad_base + hex_round_up(KH * KW * sizeof(uint32_t), 128);
+    wctx.live[0] = (uint8_t *) octx->ctx->ddr_spad_base + hex_round_up((size_t) KH * KW * sizeof(uint32_t), 128);
     wctx.live[1] = wctx.live[0] + hex_round_up(kp->ct_chunk, 128);
 
     struct htp_conv2d_win_task task = {
