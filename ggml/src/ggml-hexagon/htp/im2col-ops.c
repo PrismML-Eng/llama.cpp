@@ -305,7 +305,7 @@ static void FNAME(                                                              
                                                                                                  \
     const HVX_Vector * table  = (const HVX_Vector *) scratch;                                    \
     float *            row    = scratch + (size_t) ng * 32;                                      \
-    const size_t       region_bytes = (size_t) IC * Wb * sizeof(float);                           \
+    const uint64_t     region_bytes = (uint64_t) IC * Wb * sizeof(float);                         \
     assert(region_bytes <= UINT32_MAX);                                                         \
     const uint32_t     region = (uint32_t) region_bytes;                                          \
                                                                                                  \
