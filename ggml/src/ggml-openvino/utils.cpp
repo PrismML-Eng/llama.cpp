@@ -2890,7 +2890,7 @@ enum ggml_status ov_graph_compute_static(ggml_cgraph * cgraph, const std::shared
                 }
             }
         }
-        for (int chunk_index = 0; chunk_index * prefill_chunk_size < inp_len; chunk_index++) {
+        for (int chunk_index = 0; static_cast<int64_t>(chunk_index) * prefill_chunk_size < inp_len; chunk_index++) {
             const int64_t chunk_start = static_cast<int64_t>(chunk_index) * prefill_chunk_size;
             const int64_t chunk_valid_len = std::min<int64_t>(prefill_chunk_size, inp_len - chunk_start);
             for (size_t i = 0; i < ov_input_names_local.size(); i++) {
