@@ -70,7 +70,6 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
                     res = "qwen4"
         return res
 
-
     @classmethod
     def filter_tensors(cls, item):
         name, gen = item
