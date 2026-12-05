@@ -10952,8 +10952,8 @@ void ggml_vk_set_rows(ggml_backend_vk_context * ctx, vk_context& subctx, const g
     if (dst->type == GGML_TYPE_PQ2_0M) {
         const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
         const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
-        pc.param1 = lo_env ? (float)atof(lo_env) : 0.05f;
-        pc.param2 = hi_env ? (float)atof(hi_env) : 0.95f;
+        pc.param1 = lo_env ? (float)atof(lo_env) : 0.02f;
+        pc.param2 = hi_env ? (float)atof(hi_env) : 0.98f;
     }
 
     ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_SET_ROWS, std::move(pc));

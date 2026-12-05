@@ -159,7 +159,7 @@ static int pq2_0m_float_cmp(const void * a, const void * b) {
 }
 
 // PQ2_0M quantize with an outlier-aware (robust) range: instead of the full block
-// range [min, max], use the percentile range [p_lo, p_hi] (default 5/95, tunable
+// range [min, max], use the percentile range [p_lo, p_hi] (default 2/98, tunable
 // via LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) so extreme values don't dominate the scale
 // d. Values outside [p_lo, p_hi] are clipped to the block boundaries. This shrinks
 // the quantization step for the bulk of the block at the cost of clipping outliers.
@@ -177,8 +177,8 @@ void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_
     if (!inited) {
         const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
         const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
-        const float lo_frac = lo_env ? (float)atof(lo_env) : 0.05f;
-        const float hi_frac = hi_env ? (float)atof(hi_env) : 0.95f;
+        const float lo_frac = lo_env ? (float)atof(lo_env) : 0.02f;
+        const float hi_frac = hi_env ? (float)atof(hi_env) : 0.98f;
         lo_idx = (int)ceil(lo_frac * (float)qk) - 1;
         hi_idx = (int)ceil(hi_frac * (float)qk) - 1;
         if (lo_idx < 0) lo_idx = 0;
