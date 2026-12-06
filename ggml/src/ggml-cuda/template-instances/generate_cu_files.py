@@ -138,7 +138,8 @@ for type_kv in TYPES_KV_MMA_NATIVE:
 
 for type in TYPES_MMQ:
     with open(f"mmq-instance-{get_short_name(type)}.cu", "w") as f:
-        source = SOURCE_MMQ_CUDA_ONLY if type == "GGML_TYPE_PTQ1_0" else SOURCE_MMQ
+        # 1122: PTQ1_0 不再 CUDA-ONLY 生成, RDNA3 走 dp4a 桌
+        source = SOURCE_MMQ
         f.write(source.format(type=type))
         if type in TYPES_MMQ_W4A4:
             f.write(SOURCE_MMQ_W4A4.format(type=type))

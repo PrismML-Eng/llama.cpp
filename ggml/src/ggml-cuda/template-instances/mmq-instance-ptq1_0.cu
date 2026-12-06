@@ -2,6 +2,4 @@
 
 #include "../mmq.cuh"
 
-#if !defined(GGML_USE_HIP)
-DECL_MMQ_CASE(GGML_TYPE_PTQ1_0);
-#endif
+DECL_MMQ_CASE(GGML_TYPE_PTQ1_0); // 1122 HIP 放行

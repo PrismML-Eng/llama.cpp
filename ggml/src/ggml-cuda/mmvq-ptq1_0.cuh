@@ -48,11 +48,8 @@
 
 // the PT path is CUDA only; HIP keeps the block_q8_1 layout and the old vec_dot
 static constexpr __host__ __device__ bool ptq1_0_pt_enabled() {
-#if defined(GGML_USE_HIP)
-    return false;
-#else
+    // 1122 HIP 放行: pt 专用 launch 几何真开闸（launcher 内 smem>smpb 自检保留兜底）
     return true;
-#endif
 }
 
 // rows of the weight matrix one thread handles per K block: more rows reuse
@@ -224,7 +221,11 @@ static __device__ __forceinline__ void ptq1_0_pt_block_dot(
             v                 = w0 & 0x00FF00FF;
             const uint32_t w1 = v * 3;
             v                 = w1 & 0x00FF00FF;
+#if defined(GGML_USE_HIP) && defined(__HIP_DEVICE_COMPILE__)
+            const uint32_t q = __builtin_amdgcn_perm(w1, w0, 0x07050301u);
+#else
             const uint32_t q = __byte_perm(w0, w1, 0x7531);
+#endif
 #pragma unroll
             for (int j = 0; j < ncols; ++j) {
                 sumi[j][i] = ggml_cuda_dp4a_us(q, int4_at(u2[j], 2 + t/2), sumi[j][i]);
