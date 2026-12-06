@@ -1108,8 +1108,12 @@ enum ggml_cuda_q8_1_layout : int {
 // switch both call. This helper does not consult the compute capability.
 static constexpr __host__ __device__ ggml_cuda_q8_1_layout ggml_cuda_q8_1_layout_for(ggml_type type_src0, int ncols_dst, bool has_ids) {
 #if defined(GGML_USE_HIP)
-    GGML_UNUSED(type_src0); GGML_UNUSED(ncols_dst); GGML_UNUSED(has_ids);
-    return GGML_CUDA_Q8_1_AOS;
+    // 1122: PTQ1_0 双布局开闸 (mmvq multi/planar kernel 已解封); Q1_0 Q1B 布局仍 CUDA only
+    if (type_src0 != GGML_TYPE_PTQ1_0) {
+        GGML_UNUSED(ncols_dst); GGML_UNUSED(has_ids);
+        return GGML_CUDA_Q8_1_AOS;
+    }
+    return (ncols_dst == 1 && !has_ids) ? GGML_CUDA_Q8_1_SOA_ISUM : GGML_CUDA_Q8_1_PT;
 #else
     if (type_src0 == GGML_TYPE_Q1_0) {
         return ncols_dst == 1 ? GGML_CUDA_Q8_1_Q1B : GGML_CUDA_Q8_1_AOS;

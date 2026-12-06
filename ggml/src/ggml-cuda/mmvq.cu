@@ -1036,7 +1036,7 @@ static __global__ void mul_mat_vec_q(
             }
 #endif
 
-#if !defined(GGML_USE_HIP)
+        // 1122 HIP 开闸: PR#218 PTQ1_0 双路径 (SoA multi / planar) 对 HIP 放行, byte_perm 走软件例程
         if constexpr (type == GGML_TYPE_PTQ1_0) {
             GGML_UNUSED(kqs);
             GGML_UNUSED(kby);
@@ -1108,7 +1108,6 @@ static __global__ void mul_mat_vec_q(
                 }
             }
         } else
-#endif
         {
 #pragma unroll
             for (int j = 0; j < ncols_dst; ++j) {
