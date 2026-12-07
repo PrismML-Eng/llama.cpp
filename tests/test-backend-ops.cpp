@@ -11594,6 +11594,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (int64_t n : {5, 7}) {
         test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F16, {600, 8, n, 1}, {3, 8, 8, 1}, 1, 0, 1, 0, 1, 0, false));
     }
+    // qwen4exp PLE decode (OW = 1, large N, small CHW)
+    test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32, {10, 1, 1024, 1}, {4, 1, 1, 1}, 1, 0, 0, 0, 3, 0, false));
+    test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F16, {10, 1, 1024, 1}, {4, 1, 1, 1}, 1, 0, 0, 0, 3, 0, false));
+    // small spatial grid with large CHW (exercises multi-chunk CHW tiling with partial last chunk)
+    test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F32, {7, 7, 512, 1}, {3, 3, 512, 1}, 1, 1, 0, 0, 1, 1, true));
     // 2D with a kernel one row tall: with p1 > 0 some output rows fall outside the input height
     test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F16, {40, 6, 8, 1}, {3, 1, 8, 4}, 1, 1, 1, 1, 1, 1, true));
     test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F16, {40, 6, 8, 1}, {3, 1, 8, 4}, 1, 1, 1, 0, 1, 1, true));
