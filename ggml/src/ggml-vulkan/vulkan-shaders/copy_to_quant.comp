@@ -258,31 +258,86 @@ void quantize(uint dst_idx, uint src_idx)
     // Outlier-aware (robust) block range, matching the CPU reference
     // (quantize_row_pq2_0m_ref): instead of the full block range [min, max], use
     // the percentile range [p_lo, p_hi] (p_lo/p_hi from push constants, default
-    // p5/p95, tunable via LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) so extreme values
+    // p2/p98, tunable via LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) so extreme values
     // don't dominate the scale d. Values outside the range are clipped to the block
     // boundaries. Dequant is unchanged: y = m + q * d.
-    float v[QUANT_K_PQ2_0M];
-    [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M; ++j) {
-        v[j] = float(data_s[src_idx + j]);
-    }
-    // insertion sort of the block (n = 128, one-time at KV store time)
-    for (int j = 1; j < QUANT_K_PQ2_0M; ++j) {
-        float key = v[j];
-        int i = j - 1;
-        while (i >= 0 && v[i] > key) {
-            v[i + 1] = v[i];
-            --i;
-        }
-        v[i + 1] = key;
-    }
+    //
+    // Only the (lo_idx + 1) smallest and (QUANT_K_PQ2_0M - hi_idx) largest values
+    // are needed as order statistics, so instead of sorting the whole block (O(N^2)
+    // insertion sort into a 128-float array that spills to local memory on the
+    // GPU), stream the block once and track the top-K smallest and largest values
+    // in small fixed buffers: O(N) single pass, zero register spill. The p0/p100
+    // case degenerates into a plain min/max pass.
     // Guard the -1 against unsigned underflow (p=0 -> uint(0)-1u wraps to a huge value,
     // which clamp() would then clamp to the max index). Matches the CPU reference, which
     // uses signed int and clamps lo_idx < 0 -> 0. max(1u, ...) ensures the value before
     // the subtraction is at least 1, so p=0 maps to index 0 (min), not 127 (max).
     const uint lo_idx = uint(clamp(uint(max(1u, uint(ceil(p.param1 * float(QUANT_K_PQ2_0M))))) - 1u, 0u, uint(QUANT_K_PQ2_0M) - 1u));
     const uint hi_idx = uint(clamp(uint(max(1u, uint(ceil(p.param2 * float(QUANT_K_PQ2_0M))))) - 1u, 0u, uint(QUANT_K_PQ2_0M) - 1u));
-    vmin = v[lo_idx];
-    vmax = v[hi_idx];
+    const uint lo_k = lo_idx + 1u; // smallest values needed
+    const uint hi_k = uint(QUANT_K_PQ2_0M) - hi_idx; // largest values needed
+    const uint K = 16u; // buffer size: covers percentiles up to p12.5 / p87.5
+    if (lo_idx == 0u && hi_idx == uint(QUANT_K_PQ2_0M) - 1u) {
+        // degenerate (p_lo == 0, p_hi == 1): full range -> single min/max pass
+        vmin = 1.0f / 0.0f;
+        vmax = -vmin;
+        [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M; ++j) {
+            const float v = float(data_s[src_idx + j]);
+            if (v < vmin) vmin = v;
+            if (v > vmax) vmax = v;
+        }
+    } else if (lo_k <= K && hi_k <= K) {
+        // streaming top-K: lo_buf holds the K smallest (ascending),
+        // hi_buf holds the K largest (descending)
+        float lo_buf[K];
+        float hi_buf[K];
+        for (int j = 0; j < K; ++j) {
+            lo_buf[j] = 1.0f / 0.0f;
+            hi_buf[j] = -1.0f / 0.0f;
+        }
+        [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M; ++j) {
+            const float v = float(data_s[src_idx + j]);
+            // lo_buf (ascending): insert v if it is among the K smallest,
+            // dropping the largest (lo_buf[K-1])
+            if (v < lo_buf[K - 1u]) {
+                uint pos = K - 1u;
+                while (pos > 0u && lo_buf[pos - 1u] > v) {
+                    lo_buf[pos] = lo_buf[pos - 1u];
+                    --pos;
+                }
+                lo_buf[pos] = v;
+            }
+            // hi_buf (descending): insert v if it is among the K largest,
+            // dropping the smallest (hi_buf[K-1])
+            if (v > hi_buf[K - 1u]) {
+                uint pos = K - 1u;
+                while (pos > 0u && hi_buf[pos - 1u] < v) {
+                    hi_buf[pos] = hi_buf[pos - 1u];
+                    --pos;
+                }
+                hi_buf[pos] = v;
+            }
+        }
+        vmin = lo_buf[lo_k - 1u];
+        vmax = hi_buf[hi_k - 1u];
+    } else {
+        // exotic percentiles beyond the buffer range: full sort fallback
+        float v[QUANT_K_PQ2_0M];
+        [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M; ++j) {
+            v[j] = float(data_s[src_idx + j]);
+        }
+        for (int j = 1; j < QUANT_K_PQ2_0M; ++j) {
+            float key = v[j];
+            int i = j - 1;
+            while (i >= 0 && v[i] > key) {
+                v[i + 1] = v[i];
+                --i;
+            }
+            v[i + 1] = key;
+        }
+        vmin = v[lo_idx];
+        vmax = v[hi_idx];
+    }
     #else
     vmin = 1.0f / 0.0f;
     vmax = -vmin;
