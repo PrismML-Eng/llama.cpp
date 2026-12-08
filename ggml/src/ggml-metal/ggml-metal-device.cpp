@@ -496,6 +496,39 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_q2_extc(g
 }
 
 // GGML_METAL_PQ2_COEF at 4..8 rows: mul_mv_ext's arithmetic over all columns at once (kernel_mul_mv_pq2_0_f32_extc)
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_pq2_sn(ggml_metal_library_t lib, int nr0, int nsg) {
+    char base[256];
+    char name[256];
+    snprintf(base, 256, "kernel_mul_mv_pq2_0_f32_sn_r%d", nr0);
+    snprintf(name, 256, "%s", base);
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+    res.nr0  = nr0;
+    res.nr1  = 1;
+    res.nsg  = nsg;
+    res.smem = (size_t) nr0*nsg*sizeof(float);
+    return res;
+}
+
+// PTQ1_0 decode, 1 row (kernel_mul_mv_ptq1_0_f32_sn): the trit table, then the per-simdgroup sums
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ptq1_sn(ggml_metal_library_t lib, int nr0, int nsg) {
+    char base[256];
+    char name[256];
+    snprintf(base, 256, "kernel_mul_mv_ptq1_0_f32_sn_r%d", nr0);
+    snprintf(name, 256, "%s", base);
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+    res.nr0  = nr0;
+    res.nr1  = 1;
+    res.nsg  = nsg;
+    res.smem = 256*sizeof(uint16_t) + (size_t) nr0*nsg*sizeof(float);
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_pq2_extc(ggml_metal_library_t lib, int nr1, int nrl, int nsg) {
     char base[256];
     char name[256];
@@ -735,6 +768,20 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_dsv4_hc(ggml_met
         }
     }
 
+    return res;
+}
+
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_fold4(ggml_metal_library_t lib, bool use_silu) {
+    const char * base = "kernel_ssm_conv_fold4";
+    char name[256];
+    snprintf(name, 256, "%s_silu=%d", base, use_silu ? 1 : 0);
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        ggml_metal_cv_t cv = ggml_metal_cv_init();
+        ggml_metal_cv_set_bool(cv, use_silu, FC_SSM_CONV + 1);
+        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+        ggml_metal_cv_free(cv);
+    }
     return res;
 }
 
@@ -1274,8 +1321,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
             {
                 if (ne00 < 32) {
                     nsg = 1;
-                    nr0 = 32;
-                    nr1 = 1;
+                    nr0 = std::min(ne01, 32);
+                    nr1 = 32/nr0;
                     suffix = "_short";
                 } else {
                     nsg = std::min(4, (ne00 + 127) / 128);
@@ -1948,6 +1995,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argsort_merge(gg
         res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
     }
 
+    return res;
+}
+
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_add_norm_fwht(ggml_metal_library_t lib, int n_blk) {
+    char name[256];
+    snprintf(name, 256, "kernel_add_rms_norm_fwht_1024_b%d", n_blk);
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
     return res;
 }
 
@@ -2665,23 +2722,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope(ggml_metal_
     return res;
 }
 
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col(ggml_metal_library_t lib, const ggml_tensor * op, bool use_ext) {
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col(ggml_metal_library_t lib, const ggml_tensor * op) {
     assert(op->op == GGML_OP_IM2COL);
 
     GGML_ASSERT(ggml_is_contiguous(op->src[1]));
     GGML_ASSERT(op->src[1]->type == GGML_TYPE_F32);
     GGML_ASSERT(op->type         == GGML_TYPE_F16 || op->type == GGML_TYPE_F32);
 
+    const int64_t CHW   = op->ne[0];
+    const int64_t total = ggml_nelements(op);
+
     char base[256];
     char name[256];
 
-    // the kernel and the dispatch geometry must agree: the normal kernel is
-    // dispatched with a (N, KH, KW) threadgroup, the ext kernel with the
-    // CHW-folded grid. the caller owns that choice (it compares KH*KW against
-    // the normal pipeline's own threadgroup limit, which is device and pipeline
-    // specific) and passes it in, so the two decisions cannot drift apart.
-    if (use_ext) {
-        snprintf(base, 256, "kernel_im2col_ext_%s", ggml_type_name(op->type));
+    if (CHW < OP_IM2COL_FLAT_CHW_MAX && total <= UINT32_MAX) {
+        snprintf(base, 256, "kernel_im2col_flat_%s", ggml_type_name(op->type));
     } else {
         snprintf(base, 256, "kernel_im2col_%s", ggml_type_name(op->type));
     }
