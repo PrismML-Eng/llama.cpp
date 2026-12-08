@@ -454,6 +454,7 @@ kernel void kernel_topk_moe_f32(
 
 // fused MoE expert weighting + reduction: weighted = sum(experts[e] * weights[e]).
 // The host guarantees all tensors are contiguous F32.
+#pragma METAL fp contract(off)
 kernel void kernel_moe_reduce_f32(
         constant   ggml_metal_kargs_moe_reduce & args,
         device const float * experts,
@@ -473,7 +474,10 @@ kernel void kernel_moe_reduce_f32(
     const int64_t base = token * (int64_t) n_expert_used * args.ne00 + col;
     float sum = 0.0f;
     FOR_UNROLL (int e = 0; e < n_expert_used; ++e) {
-        sum += experts[base + e * args.ne00] * weights[token * n_expert_used + e];
+        // round the product before the add, as the unfused MUL + ADD chain does; a contracted
+        // fma would differ from it in the last bit
+        const float p = experts[base + e * args.ne00] * weights[token * n_expert_used + e];
+        sum = e == 0 ? p : sum + p;
     }
     dst[token * args.ne00 + col] = sum;
 }
