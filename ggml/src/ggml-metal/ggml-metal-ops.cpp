@@ -250,6 +250,16 @@ static bool ggml_metal_conv_fold_detect(ggml_metal_op_t ctx, int idx) {
                     return false;
                 }
             }
+            // the window is read when SSM_CONV runs, not at the CONCAT: a node in between must not write
+            // the state or x, which the allocator may hand out once they die at the CONCAT
+            const ggml_tensor * ins[2] = { st, x };
+            for (const ggml_tensor * in : ins) {
+                const char * o0 = (const char *) n->data;
+                const char * i0 = (const char *) in->data;
+                if (o0 && i0 && n->buffer == in->buffer && o0 < i0 + ggml_nbytes(in) && i0 < o0 + ggml_nbytes(n)) {
+                    return false;
+                }
+            }
         }
     }
     if (!cpy || !ssm) {
