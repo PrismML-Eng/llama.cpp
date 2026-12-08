@@ -6344,7 +6344,8 @@ struct test_rms_norm_fwht_lookahead : public test_case {
         return blk ? v + "," + VAR_TO_STR(blk) : v;
     }
 
-    double max_nmse_err() override { return type_mm == GGML_TYPE_COUNT ? 1e-7 : 5e-4; }
+    // 1e-6: Metal's f32 mul_mm stages tiles in half, which gives ~2e-7 at 33 tokens with or without fusion
+    double max_nmse_err() override { return type_mm == GGML_TYPE_COUNT ? 1e-6 : 5e-4; }
 
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
