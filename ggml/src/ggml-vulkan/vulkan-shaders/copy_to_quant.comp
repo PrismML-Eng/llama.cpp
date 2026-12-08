@@ -268,15 +268,24 @@ void quantize(uint dst_idx, uint src_idx)
     // GPU), stream the block once and track the top-K smallest and largest values
     // in small fixed buffers: O(N) single pass, zero register spill. The p0/p100
     // case degenerates into a plain min/max pass.
+    //
+    // K = 8 keeps lo_buf + hi_buf to 16 VGPRs (no 128-float array). Percentiles
+    // beyond p6.25/p93.75 are clamped to the buffer boundary (nobody wants to clip
+    // more than 6.25% of a 2-bit block), so the full-sort fallback is unreachable
+    // and removed. The common p2/p98 case (lo_k = hi_k = 3) uses a register-only
+    // 3-element fast path with zero dynamic array indexing (no v_movrel).
     // Guard the -1 against unsigned underflow (p=0 -> uint(0)-1u wraps to a huge value,
     // which clamp() would then clamp to the max index). Matches the CPU reference, which
     // uses signed int and clamps lo_idx < 0 -> 0. max(1u, ...) ensures the value before
     // the subtraction is at least 1, so p=0 maps to index 0 (min), not 127 (max).
     const uint lo_idx = uint(clamp(uint(max(1u, uint(ceil(p.param1 * float(QUANT_K_PQ2_0M))))) - 1u, 0u, uint(QUANT_K_PQ2_0M) - 1u));
     const uint hi_idx = uint(clamp(uint(max(1u, uint(ceil(p.param2 * float(QUANT_K_PQ2_0M))))) - 1u, 0u, uint(QUANT_K_PQ2_0M) - 1u));
-    const uint lo_k = lo_idx + 1u; // smallest values needed
-    const uint hi_k = uint(QUANT_K_PQ2_0M) - hi_idx; // largest values needed
-    const uint K = 16u; // buffer size: covers percentiles up to p12.5 / p87.5
+    const uint K = 8u; // buffer size: covers percentiles up to p6.25 / p93.75
+    // Clamp the order-statistic counts to K so the streaming buffers are always
+    // large enough; percentiles beyond p6.25/p93.75 are clamped to the boundary
+    // (nobody wants to clip more than 6.25% of a 2-bit block).
+    const uint lo_k = min(lo_idx + 1u, K);
+    const uint hi_k = min(uint(QUANT_K_PQ2_0M) - hi_idx, K);
     if (lo_idx == 0u && hi_idx == uint(QUANT_K_PQ2_0M) - 1u) {
         // degenerate (p_lo == 0, p_hi == 1): full range -> single min/max pass
         vmin = 1.0f / 0.0f;
@@ -286,7 +295,36 @@ void quantize(uint dst_idx, uint src_idx)
             if (v < vmin) vmin = v;
             if (v > vmax) vmax = v;
         }
-    } else if (lo_k <= K && hi_k <= K) {
+    } else if (lo_k <= 3u && hi_k <= 3u) {
+        // register-only 3-element fast path (default p2/p98 -> lo_k = hi_k = 3):
+        // track the 3 smallest (ascending) and 3 largest (descending) in scalar
+        // registers -- zero dynamic array indexing (no v_movrel).
+        float lo0 = 1.0f / 0.0f, lo1 = 1.0f / 0.0f, lo2 = 1.0f / 0.0f;
+        float hi0 = -1.0f / 0.0f, hi1 = -1.0f / 0.0f, hi2 = -1.0f / 0.0f;
+        [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M; ++j) {
+            const float v = float(data_s[src_idx + j]);
+            // track 3 smallest: lo0 <= lo1 <= lo2
+            if (v < lo2) {
+                if (v < lo1) {
+                    if (v < lo0) { lo2 = lo1; lo1 = lo0; lo0 = v; }
+                    else         { lo2 = lo1; lo1 = v; }
+                } else {
+                    lo2 = v;
+                }
+            }
+            // track 3 largest: hi0 >= hi1 >= hi2
+            if (v > hi2) {
+                if (v > hi1) {
+                    if (v > hi0) { hi2 = hi1; hi1 = hi0; hi0 = v; }
+                    else         { hi2 = hi1; hi1 = v; }
+                } else {
+                    hi2 = v;
+                }
+            }
+        }
+        vmin = (lo_k == 1u) ? lo0 : (lo_k == 2u) ? lo1 : lo2;
+        vmax = (hi_k == 1u) ? hi0 : (hi_k == 2u) ? hi1 : hi2;
+    } else {
         // streaming top-K: lo_buf holds the K smallest (ascending),
         // hi_buf holds the K largest (descending)
         float lo_buf[K];
@@ -320,23 +358,6 @@ void quantize(uint dst_idx, uint src_idx)
         }
         vmin = lo_buf[lo_k - 1u];
         vmax = hi_buf[hi_k - 1u];
-    } else {
-        // exotic percentiles beyond the buffer range: full sort fallback
-        float v[QUANT_K_PQ2_0M];
-        [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M; ++j) {
-            v[j] = float(data_s[src_idx + j]);
-        }
-        for (int j = 1; j < QUANT_K_PQ2_0M; ++j) {
-            float key = v[j];
-            int i = j - 1;
-            while (i >= 0 && v[i] > key) {
-                v[i + 1] = v[i];
-                --i;
-            }
-            v[i + 1] = key;
-        }
-        vmin = v[lo_idx];
-        vmax = v[hi_idx];
     }
     #else
     vmin = 1.0f / 0.0f;
