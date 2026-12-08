@@ -5978,10 +5978,13 @@ struct ggml_sycl_xmx_graph_state {
     struct act_entry {
         ggml_sycl_pq2_xmx_act * act;
         int                 remaining;
+        int                 end;  // users before this node are in remaining; later ones add themselves
     };
 
-    // keyed by (activation, weight type): PQ2_0 and PTQ1_0 read the activation in different K orders
-    std::map<std::pair<const ggml_tensor *, ggml_type>, act_entry> acts;
+    // keyed by (activation, weight type, K): PQ2_0 and PTQ1_0 read the activation in different K orders, and a
+    // reshape can give the same data another K
+    using act_key_t = std::tuple<const ggml_tensor *, ggml_type, int64_t>;
+    std::map<act_key_t, act_entry>                                 acts;
     std::unordered_map<const ggml_tensor *, const ggml_tensor *>   deferred;  // GLU node -> its gate mat-mul
 
     ~ggml_sycl_xmx_graph_state() {
@@ -5997,6 +6000,10 @@ static constexpr int GGML_SYCL_XMX_SHARE_WINDOW = 64;
 static const ggml_tensor * ggml_sycl_xmx_act_key(const ggml_tensor * b) {
     const ggml_tensor * r = b->view_src;
     return r && b->data == r->data && ggml_nelements(b) == ggml_nelements(r) ? r : b;
+}
+
+static ggml_sycl_xmx_graph_state::act_key_t ggml_sycl_xmx_key(const ggml_tensor * mm) {
+    return { ggml_sycl_xmx_act_key(mm->src[1]), mm->src[0]->type, mm->src[0]->ne[0] };
 }
 
 static bool ggml_sycl_is_alias_op(const ggml_tensor * n) {
@@ -6023,18 +6030,16 @@ static int ggml_sycl_use_count(const ggml_cgraph * cgraph, const ggml_tensor * t
 
 // Count the users of t (seen through alias ops) from node `from` on, stopping once the graph's
 // use counts are all accounted for. Returns -1 if some are missing (e.g. in another split).
-// n_xmx gets the users that are XMX mat-muls reading t as src1, and wtype their weight type
-// (GGML_TYPE_COUNT if they differ).
+// xmx gets the users that are XMX mat-muls reading t as src1.
 static int ggml_sycl_xmx_users(ggml_backend_sycl_context & ctx, const ggml_cgraph * cgraph, int from,
-                               const ggml_tensor * t, int & n_xmx, ggml_type & wtype) {
-    wtype = GGML_TYPE_COUNT;
+                               const ggml_tensor * t, std::vector<const ggml_tensor *> & xmx) {
     int pending = ggml_sycl_use_count(cgraph, t);
     if (pending < 0) {
         return -1;
     }
     std::vector<const ggml_tensor *> aliases = { t };
     int                              total   = 0;
-    n_xmx                                    = 0;
+    xmx.clear();
     for (int j = from; j < cgraph->n_nodes && pending > 0; ++j) {
         const ggml_tensor * n = cgraph->nodes[j];
         for (int s = 0; s < GGML_MAX_SRC && n->src[s]; ++s) {
@@ -6053,9 +6058,7 @@ static int ggml_sycl_xmx_users(ggml_backend_sycl_context & ctx, const ggml_cgrap
             }
             total++;
             if (s == 1 && ggml_sycl_is_xmx_mul_mat(ctx, n) && ggml_sycl_xmx_act_key(n->src[1]) == t) {
-                const ggml_type ty = n->src[0]->type;
-                wtype = n_xmx == 0 || wtype == ty ? ty : GGML_TYPE_COUNT;
-                n_xmx++;
+                xmx.push_back(n);
             }
         }
     }
@@ -6064,29 +6067,30 @@ static int ggml_sycl_xmx_users(ggml_backend_sycl_context & ctx, const ggml_cgrap
 
 static ggml_sycl_pq2_xmx_act * ggml_sycl_xmx_acquire(ggml_backend_sycl_context & ctx, ggml_sycl_xmx_graph_state & st,
                                                  const ggml_cgraph * cgraph, int node_idx) {
-    const ggml_tensor * mm    = cgraph->nodes[node_idx];
-    const ggml_type     wtype = mm->src[0]->type;
-    const auto          key   = std::make_pair(ggml_sycl_xmx_act_key(mm->src[1]), wtype);
-    const auto          it    = st.acts.find(key);
+    const ggml_tensor * mm  = cgraph->nodes[node_idx];
+    const auto          key = ggml_sycl_xmx_key(mm);
+    const auto          it  = st.acts.find(key);
     if (it != st.acts.end()) {
+        if (node_idx >= it->second.end) {
+            it->second.remaining++;
+        }
         return it->second.act;
     }
     int       users = 0;
     const int end   = std::min(cgraph->n_nodes, node_idx + GGML_SYCL_XMX_SHARE_WINDOW);
     for (int j = node_idx; j < end; ++j) {
         const ggml_tensor * n = cgraph->nodes[j];
-        if (ggml_sycl_is_xmx_mul_mat(ctx, n) && n->src[0]->type == wtype &&
-            ggml_sycl_xmx_act_key(n->src[1]) == key.first) {
+        if (ggml_sycl_is_xmx_mul_mat(ctx, n) && ggml_sycl_xmx_key(n) == key) {
             users++;
         }
     }
-    ggml_sycl_pq2_xmx_act * act = ggml_sycl_pq2_xmx_act_quantize(ctx, mm->src[1], nullptr, wtype);
-    st.acts[key]            = { act, users };
+    ggml_sycl_pq2_xmx_act * act = ggml_sycl_pq2_xmx_act_quantize(ctx, mm->src[1], nullptr, mm->src[0]->type);
+    st.acts[key]            = { act, users, end };
     return act;
 }
 
 static void ggml_sycl_xmx_release(ggml_sycl_xmx_graph_state & st, const ggml_tensor * mm) {
-    const auto it = st.acts.find(std::make_pair(ggml_sycl_xmx_act_key(mm->src[1]), mm->src[0]->type));
+    const auto it = st.acts.find(ggml_sycl_xmx_key(mm));
     GGML_ASSERT(it != st.acts.end());
     if (--it->second.remaining <= 0) {
         ggml_sycl_pq2_xmx_act_free(it->second.act);
@@ -6130,14 +6134,13 @@ static int ggml_sycl_xmx_mul_mat_node(ggml_backend_sycl_context & ctx, ggml_sycl
                           (up == mm && gate == cgraph->nodes[node_idx + 1]);
         if (pair && ggml_get_glu_op(glu) == GGML_GLU_OP_SWIGLU && !ggml_get_op_params_i32(glu, 1) /* swapped */ &&
             ggml_sycl_is_xmx_mul_mat(ctx, gate) && ggml_sycl_is_xmx_mul_mat(ctx, up) &&
-            ggml_sycl_xmx_act_key(gate->src[1]) == ggml_sycl_xmx_act_key(up->src[1]) &&
-            gate->src[0]->type == up->src[0]->type &&
-            ggml_are_same_shape(gate, up) && ggml_are_same_shape(glu, gate) && glu->type == GGML_TYPE_F32 &&
+            ggml_sycl_xmx_key(gate) == ggml_sycl_xmx_key(up) && ggml_are_same_shape(gate, up) && ggml_are_same_shape(glu, gate) && glu->type == GGML_TYPE_F32 &&
             ggml_is_contiguous(glu)) {
             scope_op_debug_print scope_dbg_print(__func__, glu, /*num_src=*/2, " : xmx gate + up + swiglu");
             GGML_ASSERT(ggml_sycl_pq2_xmx_use(ctx, gate->src[0], gate->src[1], gate) &&
                         ggml_sycl_pq2_xmx_use(ctx, up->src[0], up->src[1], up));
             const ggml_sycl_pq2_xmx_act *   act = ggml_sycl_xmx_acquire(ctx, st, cgraph, node_idx);
+            ggml_sycl_xmx_acquire(ctx, st, cgraph, node_idx + 1);
             ggml_sycl_pool_alloc<float> up_out(ctx.pool(), ggml_nelements(up));
             ggml_sycl_pq2_xmx_mul_mat_act(ctx, up->src[0], act, up_out.get(), N, GGML_SYCL_XMX_EPI_NONE, nullptr);
             ggml_sycl_pq2_xmx_mul_mat_act(ctx, gate->src[0], act, (float *) glu->data, N,
@@ -6172,7 +6175,8 @@ static int ggml_sycl_xmx_mul_mat_node(ggml_backend_sycl_context & ctx, ggml_sycl
         }
     }
 
-    if (user && user->op == GGML_OP_GLU && ggml_get_glu_op(user) == GGML_GLU_OP_SWIGLU && user->src[0] == cur &&
+    if (user && user->op == GGML_OP_GLU && (user->flags & GGML_TENSOR_FLAG_COMPUTE) &&
+        ggml_get_glu_op(user) == GGML_GLU_OP_SWIGLU && user->src[0] == cur &&
         !ggml_get_op_params_i32(user, 1) /* swapped */ && user->src[1] && user->src[1] != cur &&
         user->src[1]->type == GGML_TYPE_F32 && ggml_is_contiguous(user->src[1]) &&
         ggml_nelements(user->src[1]) == ggml_nelements(mm) && user->type == GGML_TYPE_F32 &&
@@ -6220,7 +6224,7 @@ static bool ggml_sycl_xmx_deferred_glu(ggml_backend_sycl_context & ctx, ggml_syc
     const ggml_tensor * mm = it->second;
     st.deferred.erase(it);
     scope_op_debug_print       scope_dbg_print(__func__, glu, /*num_src=*/2, " : xmx mul_mat + swiglu (deferred)");
-    const auto a = st.acts.find(std::make_pair(ggml_sycl_xmx_act_key(mm->src[1]), mm->src[0]->type));
+    const auto a = st.acts.find(ggml_sycl_xmx_key(mm));
     GGML_ASSERT(a != st.acts.end());
     ggml_sycl_pq2_xmx_mul_mat_act(ctx, mm->src[0], a->second.act, (float *) glu->data, mm->ne[0],
                                     GGML_SYCL_XMX_EPI_SWIGLU, (const float *) glu->src[1]->data);
@@ -6263,16 +6267,30 @@ static int ggml_sycl_hadamard_xmx_fused(ggml_backend_sycl_context & ctx, ggml_sy
         return 0;
     }
 
-    const float * sd    = (const float *) signs->data;
-    int           n_xmx = 0;
-    ggml_type     wtype = GGML_TYPE_COUNT;
-    const int     total = ggml_sycl_xmx_users(ctx, cgraph, j + 1, had, n_xmx, wtype);
-    if (total > 0 && n_xmx == total && wtype != GGML_TYPE_COUNT && !st.acts.count({ had, wtype })) {
-        scope_op_debug_print scope_dbg_print(__func__, had, /*num_src=*/2, " : hadamard into xmx quantizer");
-        st.acts[{ had, wtype }] = { ggml_sycl_pq2_xmx_act_quantize(ctx, x, sd, wtype), n_xmx };
-        return j - node_idx;
+    std::vector<const ggml_tensor *> xmx;
+    const int                        total = ggml_sycl_xmx_users(ctx, cgraph, j + 1, had, xmx);
+    if (total <= 0 || (int) xmx.size() != total) {
+        return 0;
     }
-    return 0;
+    const ggml_type wtype = xmx[0]->src[0]->type;
+    const auto      key   = std::make_tuple((const ggml_tensor *) had, wtype, x->ne[0]);
+    for (const ggml_tensor * n : xmx) {
+        if (ggml_sycl_xmx_key(n) != key) {
+            return 0;
+        }
+    }
+    if (st.acts.count(key)) {
+        return 0;
+    }
+    // the output is never written, so every user must take the XMX path: do their weight reorder now
+    for (const ggml_tensor * n : xmx) {
+        if (!ggml_sycl_pq2_xmx_use(ctx, n->src[0], n->src[1], n)) {
+            return 0;
+        }
+    }
+    scope_op_debug_print scope_dbg_print(__func__, had, /*num_src=*/2, " : hadamard into xmx quantizer");
+    st.acts[key] = { ggml_sycl_pq2_xmx_act_quantize(ctx, x, (const float *) signs->data, wtype), total, INT_MAX };
+    return j - node_idx;
 }
 
 
@@ -8958,6 +8976,11 @@ static void ggml_backend_sycl_graph_compute_impl(ggml_backend_sycl_context * syc
             ot_mark(sycl_op_timing::label(node));
         }
 
+        // first: the gate mat-mul of a deferred GLU has not written its output, so no other fusion may read it
+        if (node->op == GGML_OP_GLU && ggml_sycl_xmx_deferred_glu(*sycl_ctx, xmx_state, node)) {
+            continue;
+        }
+
         const int nodes_to_skip = ggml_sycl_fuse(*sycl_ctx, cgraph, i);
         if (nodes_to_skip != 0) {
             i += nodes_to_skip;
@@ -9127,9 +9150,6 @@ static void ggml_backend_sycl_graph_compute_impl(ggml_backend_sycl_context * syc
             }
         }
 
-        if (node->op == GGML_OP_GLU && ggml_sycl_xmx_deferred_glu(*sycl_ctx, xmx_state, node)) {
-            continue;
-        }
         if (node->op == GGML_OP_MUL_MAT) {
             const int xmx_skip = ggml_sycl_xmx_mul_mat_node(*sycl_ctx, xmx_state, cgraph, i);
             if (xmx_skip >= 0) {
@@ -9169,6 +9189,7 @@ static void ggml_backend_sycl_graph_compute_impl(ggml_backend_sycl_context * syc
         }
         GGML_ASSERT(ok);
     }
+    GGML_ASSERT(xmx_state.deferred.empty());
     if (ot_on) {
         ot_mark(std::string());
         if (++otp->graphs == otp->every) {
