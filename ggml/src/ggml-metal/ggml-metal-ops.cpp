@@ -4968,7 +4968,8 @@ static int ggml_metal_op_add_norm_fwht(ggml_metal_op_t ctx, int idx) {
     const ggml_metal_device_props * props_dev = ggml_metal_device_get_props(ctx->dev);
     if (x != mulw || mm->src[0]->ne[0] != 1024 || signs->ne[0] != n || signs->type != GGML_TYPE_F32 ||
         mm->type != GGML_TYPE_F32 || ggml_nelements(mm) != n || !ggml_is_contiguous(mm) ||
-        !ggml_metal_op_mul_mat_use_fwht(mm, props_dev->max_theadgroup_memory_size)) {
+        !ggml_metal_op_mul_mat_use_fwht(mm, props_dev->max_theadgroup_memory_size) ||
+        (32 + n)*sizeof(float) > props_dev->max_theadgroup_memory_size) { // the whole row is staged in threadgroup memory
         return 0;
     }
     const int n_fuse = 3 + n_fw;
