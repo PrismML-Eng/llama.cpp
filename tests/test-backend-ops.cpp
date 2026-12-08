@@ -12482,6 +12482,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_rms_norm_fwht_lookahead(2048, n_tokens, GGML_TYPE_PQ2_0, blk));
         }
     }
+    // the other block counts of the fused Metal decode kernel; 8192 needs more threadgroup memory than Apple GPUs have
+    for (int64_t n : { 4096, 6144, 8192 }) {
+        test_cases.emplace_back(new test_add_rms_norm_fwht(n, 1, GGML_TYPE_COUNT, 1024));
+    }
     // Five 1024-element segments: the 27B row width is not a power of two.
     for (int64_t blk : { 512, 1024 }) {
         for (int64_t n_tokens : { 1, 2, 8, 9, 33 }) {
