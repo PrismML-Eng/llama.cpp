@@ -2722,23 +2722,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope(ggml_metal_
     return res;
 }
 
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col(ggml_metal_library_t lib, const ggml_tensor * op, bool use_ext) {
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col(ggml_metal_library_t lib, const ggml_tensor * op) {
     assert(op->op == GGML_OP_IM2COL);
 
     GGML_ASSERT(ggml_is_contiguous(op->src[1]));
     GGML_ASSERT(op->src[1]->type == GGML_TYPE_F32);
     GGML_ASSERT(op->type         == GGML_TYPE_F16 || op->type == GGML_TYPE_F32);
 
+    const int64_t CHW   = op->ne[0];
+    const int64_t total = ggml_nelements(op);
+
     char base[256];
     char name[256];
 
-    // the kernel and the dispatch geometry must agree: the normal kernel is
-    // dispatched with a (N, KH, KW) threadgroup, the ext kernel with the
-    // CHW-folded grid. the caller owns that choice (it compares KH*KW against
-    // the normal pipeline's own threadgroup limit, which is device and pipeline
-    // specific) and passes it in, so the two decisions cannot drift apart.
-    if (use_ext) {
-        snprintf(base, 256, "kernel_im2col_ext_%s", ggml_type_name(op->type));
+    if (CHW < OP_IM2COL_FLAT_CHW_MAX && total <= UINT32_MAX) {
+        snprintf(base, 256, "kernel_im2col_flat_%s", ggml_type_name(op->type));
     } else {
         snprintf(base, 256, "kernel_im2col_%s", ggml_type_name(op->type));
     }

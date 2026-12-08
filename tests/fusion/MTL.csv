@@ -50,7 +50,7 @@ deepseek32          ,0   ,any     ,RMS_NORM+MUL                ,      9
 deepseek4           ,0   ,any     ,MUL+ADD                     ,      8
 deepseek4           ,0   ,any     ,RMS_NORM+MUL                ,     20
 deepseek41          ,0   ,any     ,MUL+ADD                     ,     12
-deepseek41          ,0   ,any     ,RMS_NORM+MUL                ,     29
+deepseek41          ,0   ,any     ,RMS_NORM+MUL                ,     31
 dots1               ,0   ,any     ,ADD+ADD                     ,      1
 dots1               ,0   ,any     ,MUL+ADD                     ,      2
 dots1               ,0   ,any     ,RMS_NORM+MUL                ,      9
@@ -204,7 +204,8 @@ mpt                 ,0   ,any     ,NORM+MUL+ADD                ,      5
 muse-glimmer        ,0   ,any     ,RMS_NORM+MUL                ,     10
 muse-glimmer        ,0   ,any     ,RMS_NORM+MUL+ADD            ,      3
 muse-spark          ,0   ,any     ,MUL+ADD                     ,      4
-muse-spark          ,0   ,any     ,RMS_NORM+MUL                ,     14
+muse-spark          ,0   ,any     ,RMS_NORM+MUL                ,     11
+muse-spark          ,0   ,any     ,RMS_NORM+MUL+ADD            ,      3
 nanbeige            ,0   ,any     ,RMS_NORM+MUL                ,      5
 nemotron            ,0   ,any     ,NORM+MUL+ADD                ,      5
 nemotron_h          ,0   ,any     ,RMS_NORM+MUL                ,      5
