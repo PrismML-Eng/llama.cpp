@@ -518,7 +518,10 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     switch (type) {
 #if !defined(GGML_USE_HIP)
         case GGML_TYPE_PTQ1_0:
-            mmq_supported = turing_mma_available(cc);
+            // A CC 7.5 device built for 61-virtual;80-virtual resolves to
+            // the compatible SM61 target. PTQ1_0 has a Pascal DP4A MMQ
+            // implementation, so require DP4A rather than Turing MMA here.
+            mmq_supported = ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_DP4A;
             break;
 #endif
         case GGML_TYPE_Q1_0:
