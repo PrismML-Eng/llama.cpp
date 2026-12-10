@@ -902,7 +902,7 @@ template <int FMT, int SGM> static void launch_gemv_ls(const args & a, int ls, d
 
 template <int FMT> static void launch(const args & a, int ls, dpct::queue_ptr stream);
 
-static sycl::event reorder_pq2_0(const uint8_t * src, uint8_t * dst, int ncols, int nrows,
+static sycl::event reorder_pq2_0(const uint8_t * src, uint8_t * dst, int ncols, int nrows, int * bad,
                                   dpct::queue_ptr stream) {
     GGML_ASSERT(ncols % QK_PQ2_0 == 0);
     const int           nw = ncols / 16;
@@ -924,8 +924,13 @@ static sycl::event reorder_pq2_0(const uint8_t * src, uint8_t * dst, int ncols, 
         }
         const block_pq2_0 * blk = x + (size_t) n * nb + w / 8;
         // qs is only 2-byte aligned inside the 34-byte block
-        const uint16_t *    q   = (const uint16_t *) blk->qs + 2 * (w % 8);
-        qs[(size_t) w * np + n] = pq2_codes_to_s2(q[0] | ((uint32_t) q[1] << 16));
+        const uint16_t * q = (const uint16_t *) blk->qs + 2 * (w % 8);
+        const uint32_t   c = q[0] | ((uint32_t) q[1] << 16);
+        // code 3 (+2) has no s2 value: flag it once and let the caller keep the block layout
+        if (c & (c >> 1) & 0x55555555u) {
+            *bad = 1;
+        }
+        qs[(size_t) w * np + n] = pq2_codes_to_s2(c);
         if (w % 8 == 0) {
             d[(size_t) (w / 8) * np + n] = blk->d;
         }
@@ -1107,21 +1112,49 @@ size_t ggml_sycl_pq2_xmx_bytes(const ggml_tensor * t) {
     return (size_t) GGML_PAD(t->ne[1], 16) * t->nb[1];
 }
 
-bool ggml_sycl_pq2_xmx_reorder(ggml_tensor * src0, dpct::queue_ptr stream) {
+int ggml_sycl_pq2_xmx_reorder(ggml_tensor * src0, dpct::queue_ptr stream) {
     GGML_ASSERT((src0->type == GGML_TYPE_PQ2_0 || src0->type == GGML_TYPE_PTQ1_0) && ggml_is_contiguous(src0));
     GGML_ASSERT(src0->ne[2] == 1 && src0->ne[3] == 1);
 
+    const bool   pq2  = src0->type == GGML_TYPE_PQ2_0;
     const size_t size = ggml_nbytes(src0);
+    // PQ2_0 code 3 is checked while rewriting: it has no s2 value
+    int *        bad  = pq2 ? (int *) ggml_sycl_malloc_device(sizeof(int), *stream) : nullptr;
     void *       tmp  = ggml_sycl_malloc_device(size, *stream);
-    if (!tmp) {
+    if ((pq2 && !bad) || !tmp) {
         GGML_LOG_WARN("%s: failed to allocate %zu bytes for the XMX reorder, skipping it\n", __func__, size);
-        return false;
+        if (bad) {
+            ggml_sycl_free_device(bad, *stream);
+        }
+        if (tmp) {
+            ggml_sycl_free_device(tmp, *stream);
+        }
+        return 0;
+    }
+    if (bad) {
+        stream->memset(bad, 0, sizeof(int)).wait();
     }
     stream->memcpy(tmp, src0->data, size).wait();
-    const auto reorder = src0->type == GGML_TYPE_PQ2_0 ? ggml_sycl_xmx::reorder_pq2_0 : ggml_sycl_xmx::reorder_ptq1_0;
-    reorder((const uint8_t *) tmp, (uint8_t *) src0->data, (int) src0->ne[0], (int) src0->ne[1], stream).wait();
+    if (pq2) {
+        ggml_sycl_xmx::reorder_pq2_0((const uint8_t *) tmp, (uint8_t *) src0->data, (int) src0->ne[0],
+                                     (int) src0->ne[1], bad, stream).wait();
+    } else {
+        ggml_sycl_xmx::reorder_ptq1_0((const uint8_t *) tmp, (uint8_t *) src0->data, (int) src0->ne[0],
+                                      (int) src0->ne[1], stream).wait();
+    }
+    int r = 1;
+    if (bad) {
+        int bad_h = 0;
+        stream->memcpy(&bad_h, bad, sizeof(int)).wait();
+        ggml_sycl_free_device(bad, *stream);
+        if (bad_h) {
+            // put the block layout back, the regular path reads it from now on
+            stream->memcpy(src0->data, tmp, size).wait();
+            r = -1;
+        }
+    }
     ggml_sycl_free_device(tmp, *stream);
-    return true;
+    return r;
 }
 
 void ggml_sycl_pq2_xmx_mul_mat(ggml_backend_sycl_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1,
@@ -1141,8 +1174,8 @@ size_t ggml_sycl_pq2_xmx_bytes(const ggml_tensor * t) {
     return ggml_nbytes(t);
 }
 
-bool ggml_sycl_pq2_xmx_reorder(ggml_tensor *, dpct::queue_ptr) {
-    return false;
+int ggml_sycl_pq2_xmx_reorder(ggml_tensor *, dpct::queue_ptr) {
+    return 0;
 }
 
 void ggml_sycl_pq2_xmx_mul_mat(ggml_backend_sycl_context &, const ggml_tensor *, const ggml_tensor *, ggml_tensor *) {
