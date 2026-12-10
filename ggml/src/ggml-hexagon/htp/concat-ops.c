@@ -288,7 +288,8 @@ static void concat_2d_transposed_worker(const htp_thread_t * th, unsigned int nt
     uint32_t slot  = 0;
 
     const dma_addr_t src1_addr = concat_plane_addr(src1, plane, div_ne2, ne2) + (uint64_t) row * src1->nb[1];
-    dma_queue_push(dma_q, dma_make_data(spad1_base, src1_addr), spad1_stride, src1->nb[0], MIN(row_end - row, block_rows) * src1_es, MIN(src1_ne0, block_cols));
+    dma_queue_push(dma_q, dma_make_data(spad1_base, src1_addr), spad1_stride, src1->nb[0],
+                   (size_t) MIN(row_end - row, block_rows) * src1_es, MIN(src1_ne0, block_cols));
 
     if (src0) {
         const dma_addr_t src0_addr = concat_plane_addr(src0, plane, div_ne2, ne2) + (uint64_t) row * src0->nb[1];
@@ -326,7 +327,8 @@ static void concat_2d_transposed_worker(const htp_thread_t * th, unsigned int nt
         if (has_next) {
             const dma_addr_t addr = concat_plane_addr(src1, next_plane, div_ne2, ne2) +
                                     ((uint64_t) next_row * src1->nb[1] + (uint64_t) next_col * src1->nb[0]);
-            dma_queue_push(dma_q, dma_make_data(spad1_base + (slot ^ 1) * spad1_slot, addr), spad1_stride, src1->nb[0], next_nrows * src1_es, next_ncols);
+            dma_queue_push(dma_q, dma_make_data(spad1_base + (slot ^ 1) * spad1_slot, addr), spad1_stride, src1->nb[0],
+                           (size_t) next_nrows * src1_es, next_ncols);
         }
 
         htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, (uint16_t) row);
