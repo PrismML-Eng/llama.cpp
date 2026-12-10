@@ -212,8 +212,11 @@ static inline void dsv4_hc_pre_push_plain(
     const uint32_t w_bytes            = dctx->w_row_bytes;
     const uint32_t x_size             = block->count * x_cb;
 
-    dma_queue_push(dma_q, dma_make_data(spad, x->data + (block->it*x->nb[2] + block->chunk*x_cb)), row_stride, x->nb[1], x_size, 4);
-    dma_queue_push(dma_q, dma_make_data(spad + 5*row_stride, weights->data + (block->it*weights->nb[1])), w_bytes, w_bytes, w_bytes, 1);
+    dma_queue_push(dma_q,
+                   dma_make_data(spad, x->data + ((uint64_t) block->it * x->nb[2] + (uint64_t) block->chunk * x_cb)),
+                   row_stride, x->nb[1], x_size, 4);
+    dma_queue_push(dma_q, dma_make_data(spad + 5 * row_stride, weights->data + ((uint64_t) block->it * weights->nb[1])),
+                   w_bytes, w_bytes, w_bytes, 1);
 }
 
 static inline void dsv4_hc_pre_push_gated(
@@ -229,8 +232,13 @@ static inline void dsv4_hc_pre_push_gated(
     const uint32_t x_size             = block->count * x_cb;
     const uint32_t g_size             = block->count * g_cb;
 
-    dma_queue_push(dma_q, dma_make_data(spad, x->data + (block->it*x->nb[2] + block->chunk*x_cb)), row_stride, x->nb[1], x_size, 4);
-    dma_queue_push(dma_q, dma_make_data(spad + 4*row_stride, g->data + (block->it*g->nb[2] + block->chunk*g_cb)), row_stride, g->nb[1], g_size, 4);
+    dma_queue_push(dma_q,
+                   dma_make_data(spad, x->data + ((uint64_t) block->it * x->nb[2] + (uint64_t) block->chunk * x_cb)),
+                   row_stride, x->nb[1], x_size, 4);
+    dma_queue_push(dma_q,
+                   dma_make_data(spad + 4 * row_stride,
+                                 g->data + ((uint64_t) block->it * g->nb[2] + (uint64_t) block->chunk * g_cb)),
+                   row_stride, g->nb[1], g_size, 4);
 }
 
 #define DEFINE_DSV4_HC_PRE_PLAIN_BLOCK(SUFFIX, TX, TDST, X_CB, D_CB)                    \
@@ -474,7 +482,7 @@ static void dsv4_hc_pre_thread_plain(const htp_thread_t * th, unsigned int nth, 
         htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, (uint16_t) block.it);
 
         const uint32_t d_bytes = block.count * dst_cb;
-        const uint64_t d_dst   = d_data + (block.it*dst->nb[1] + block.chunk*dst_cb);
+        const uint64_t d_dst   = d_data + ((uint64_t) block.it * dst->nb[1] + (uint64_t) block.chunk * dst_cb);
         dma_queue_push(dma_q, dma_make_data(d_dst, d_spad), d_bytes, d_bytes, d_bytes, 1);
 
         if (prefetch_job < end) {
@@ -543,7 +551,7 @@ static void dsv4_hc_pre_thread_gated(const htp_thread_t * th, unsigned int nth, 
         htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, (uint16_t) block.it);
 
         const uint32_t d_bytes = block.count * dst_cb;
-        const uint64_t d_dst   = d_data + (block.it*dst->nb[1] + block.chunk*dst_cb);
+        const uint64_t d_dst   = d_data + ((uint64_t) block.it * dst->nb[1] + (uint64_t) block.chunk * dst_cb);
         dma_queue_push(dma_q, dma_make_data(d_dst, d_spad), d_bytes, d_bytes, d_bytes, 1);
 
         if (prefetch_job < end) {
@@ -843,11 +851,15 @@ static inline void dsv4_hc_post_push_identity(
     const uint32_t x_size              = block->count * x_cb;
     const uint32_t r_size              = block->count * r_cb;
 
-    dma_queue_push(dma_q, dma_make_data(spad, residual->data + (block->it*residual->nb[2] + block->chunk*r_cb)),
-                   row_stride, residual->nb[1], r_size, 4);
-    dma_queue_push(dma_q, dma_make_data(spad + 4*row_stride, x->data + (block->it*x->nb[1] + block->chunk*x_cb)),
+    dma_queue_push(
+        dma_q,
+        dma_make_data(spad, residual->data + ((uint64_t) block->it * residual->nb[2] + (uint64_t) block->chunk * r_cb)),
+        row_stride, residual->nb[1], r_size, 4);
+    dma_queue_push(dma_q,
+                   dma_make_data(spad + 4 * row_stride,
+                                 x->data + ((uint64_t) block->it * x->nb[1] + (uint64_t) block->chunk * x_cb)),
                    row_stride, x_size, x_size, 1);
-    dma_queue_push(dma_q, dma_make_data(spad + 9*row_stride, post->data + (block->it*post->nb[1])),
+    dma_queue_push(dma_q, dma_make_data(spad + 9 * row_stride, post->data + ((uint64_t) block->it * post->nb[1])),
                    p_bytes, p_bytes, p_bytes, 1);
 }
 
@@ -861,7 +873,7 @@ static inline void dsv4_hc_post_push_comb(
     const uint32_t c_bytes         = dctx->comb_row_bytes;
 
     dsv4_hc_post_push_identity(dma_q, dctx, block, spad);
-    dma_queue_push(dma_q, dma_make_data(spad + 9*row_stride + 128, comb->data + (block->it*comb->nb[2])),
+    dma_queue_push(dma_q, dma_make_data(spad + 9 * row_stride + 128, comb->data + ((uint64_t) block->it * comb->nb[2])),
                    c_bytes, comb->nb[1], c_bytes, 4);
 }
 
@@ -919,7 +931,7 @@ static void dsv4_hc_post_thread_identity(const htp_thread_t * th, unsigned int n
         compute(spad[curr] + 4*row_stride, spad[curr], row_stride, d_spad, row_stride, block.count, (const float *) row9, NULL);
         htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, (uint16_t) block.it);
 
-        const uint64_t d_dst = d_data + (block.it*dst->nb[2] + block.chunk*dst_cb);
+        const uint64_t d_dst = d_data + ((uint64_t) block.it * dst->nb[2] + (uint64_t) block.chunk * dst_cb);
         dma_queue_push(dma_q, dma_make_data(d_dst, d_spad), dst->nb[1], row_stride, block.count*dst_cb, 4);
 
         if (prefetch_job < end) {
@@ -993,7 +1005,7 @@ static void dsv4_hc_post_thread_comb(const htp_thread_t * th, unsigned int nth, 
                 (const float *) row9, (const float *) (row9 + 128));
         htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, (uint16_t) block.it);
 
-        const uint64_t d_dst = d_data + (block.it*dst->nb[2] + block.chunk*dst_cb);
+        const uint64_t d_dst = d_data + ((uint64_t) block.it * dst->nb[2] + (uint64_t) block.chunk * dst_cb);
         dma_queue_push(dma_q, dma_make_data(d_dst, d_spad), dst->nb[1], row_stride, block.count*dst_cb, 4);
 
         if (prefetch_job < end) {
