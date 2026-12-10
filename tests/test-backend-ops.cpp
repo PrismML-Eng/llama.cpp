@@ -6100,6 +6100,48 @@ struct test_mul_mat_hadamard : public test_mul_mat {
     }
 };
 
+// PQ2_0 code 3 is +2, which the s2 XMX layout cannot hold. The reorder has to detect it once and leave the
+// tensor in the regular block layout; a weight with code 3 checks that fallback against the reference.
+struct test_mul_mat_pq2_code3 : public test_mul_mat {
+    test_mul_mat_pq2_code3(int64_t m = 32, int64_t n = 16, int64_t k = 1024)
+        : test_mul_mat(GGML_TYPE_PQ2_0, GGML_TYPE_F32, m, n, k, { 1, 1 }, { 1, 1 }) {}
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type != GGML_TYPE_PQ2_0) {
+                init_tensor_uniform(t);
+                continue;
+            }
+            // raw blocks: fp16 d = 0.5, then every seventh weight is code 3 (+2), the rest cycle -1, 0, +1
+            const int64_t      nblocks = ggml_nelements(t) / ggml_blck_size(t->type);
+            const size_t       blk     = ggml_type_size(t->type);
+            const uint16_t     d       = ggml_fp32_to_fp16(0.5f);
+            std::vector<uint8_t> raw(nblocks * blk, 0);
+            for (int64_t b = 0; b < nblocks; ++b) {
+                uint8_t * p = raw.data() + b * blk;
+                memcpy(p, &d, sizeof(d));
+                for (size_t i = 2; i < blk; ++i) {
+                    for (int j = 0; j < 4; ++j) {
+                        const int     e    = 4 * (int) (i - 2) + j;
+                        const uint8_t code = (e + b) % 7 == 0 ? 3 : (uint8_t) ((e + b) % 3);
+                        p[i] |= code << (2 * j);
+                    }
+                }
+            }
+            ggml_backend_tensor_set(t, raw.data(), 0, raw.size());
+        }
+    }
+
+    std::string vars() override {
+        return test_mul_mat::vars() + ",pq2_code3=1";
+    }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return ggml_op_name(GGML_OP_MUL_MAT);
+    }
+};
+
 // sign flip + reshape + FWHT-hint matmul, the fusable Hadamard activation path
 struct test_fwht_signed : public test_case {
     const int64_t blk;
@@ -12525,6 +12567,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             }
         }
     }
+    // PQ2_0 code 3 (+2) has no s2 value: the SYCL XMX reorder checks for it once and falls back to the regular path
+    test_cases.emplace_back(new test_mul_mat_pq2_code3(32, 16, 1024));
+    test_cases.emplace_back(new test_mul_mat_pq2_code3(67, 9, 6144));
     // PTQ1_0 1..8-row batches on shapes the SYCL T2 path takes (N % 16 == 0, K % 128 == 0): with GGML_SYCL_PTQ1_T2=all
     // they run on the GEMV, and with GGML_SYCL_T2_VGEMM_MIN=k the k..8-row ones on GemmMT in the GEMV's K-slice order
     // (N <= 8192: 4 slices, N > 8192: 2)

@@ -5805,6 +5805,9 @@ static bool ggml_sycl_pq2_xmx_use(ggml_backend_sycl_context & ctx, const ggml_te
     if (extra && extra->optimized_feature.xmx_pq2) {
         return true;
     }
+    if (extra && extra->optimized_feature.xmx_pq2_bad) {
+        return false;  // PQ2_0 code 3 was found once, the reorder is not retried
+    }
     // already in another in-place layout (MMVQ reorder or the TernSYCL 2-bit repack): rewriting it would corrupt it
     if (extra && (extra->optimized_feature.reorder || extra->optimized_feature.t2)) {
         return false;
@@ -5830,7 +5833,11 @@ static bool ggml_sycl_pq2_xmx_use(ggml_backend_sycl_context & ctx, const ggml_te
     if (ggml_backend_buft_get_alloc_size(src0->buffer->buft, src0) < ggml_sycl_pq2_xmx_bytes(src0)) {
         return false;
     }
-    if (!ggml_sycl_pq2_xmx_reorder(const_cast<ggml_tensor *>(src0), ctx.stream())) {
+    const int reordered = ggml_sycl_pq2_xmx_reorder(const_cast<ggml_tensor *>(src0), ctx.stream());
+    if (reordered < 0) {
+        extra->optimized_feature.xmx_pq2_bad = true;
+    }
+    if (reordered != 1) {
         return false;
     }
     extra->optimized_feature.xmx_pq2 = true;
