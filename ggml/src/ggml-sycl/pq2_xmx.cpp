@@ -615,6 +615,9 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
             lut = ptq1_lut(it);
         }
         const surf ssb(SB, NP * 2, K / GS, NP * 2);
+        // 2D block I/O needs a surface at least 64 bytes wide, with a pitch of at least 64
+        // (SPV_INTEL_2d_block_io); NP * 2 is 32 bytes when the weight has 16 columns or fewer
+        const bool sb2d = NP * 2 >= 64;
         // lane l gets SA[s, m + l]; pad columns past M are junk
         const surf ssa(SA, ldsa(M) * 4, K / GS, ldsa(M) * 4);
 
@@ -629,8 +632,11 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
 
         // 2D payloads built once; each K step only moves y (B, SB, SA) or x (A)
         unsigned pb   = pl2d<b32_16x8>(sbs, n0, 0);
-        unsigned psb2 = pl2d<b16_32x1>(ssb, n0, 0);
-        unsigned psb1 = pl2d<b16_16x1>(ssb, n0, 0);
+        unsigned psb2 = 0, psb1 = 0;
+        if (sb2d) {
+            psb2 = pl2d<b16_32x1>(ssb, n0, 0);
+            psb1 = pl2d<b16_16x1>(ssb, n0, 0);
+        }
         unsigned psa  = pl2d<b32_16x1>(ssa, m0, 0);
         unsigned pq   = pl2d<b16_2x16x8>(surf(Aq, K, M, K), 0, m0);
 
@@ -696,12 +702,25 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
         const int kb     = kz * per;
         const int ke     = sycl::min(nsteps, kb + per);
         if constexpr (FMT == FMT_PQ2) {
-            for (int s = kb; s < ke; ++s) {
-                step(s, [&](int s, uint8 * w, float * sb) {
-                    pl2d_y(pb, s * rows);
-                    static_for<NB>([&](auto j) { w[j] = rd2d<b32_16x8, 16 * decltype(j)::value, 0, uint8>(pb); });
-                    // all SB loads first, then convert, so the loads do not serialize on one register
-                    ushort2 sbr[(NB + 1) / 2];
+            // the scale loads take the 2D block path when the surface is wide enough and plain per-lane
+            // loads otherwise; the choice is hoisted out of the K loop so neither one branches per step
+            auto run_steps = [&](auto && load_sb) {
+                for (int s = kb; s < ke; ++s) {
+                    step(s, [&](int s, uint8 * w, float * sb) {
+                        pl2d_y(pb, s * rows);
+                        static_for<NB>([&](auto j) { w[j] = rd2d<b32_16x8, 16 * decltype(j)::value, 0, uint8>(pb); });
+                        // all SB loads first, then convert, so the loads do not serialize on one register
+                        ushort2 sbr[(NB + 1) / 2];
+                        load_sb(s, sbr);
+#pragma unroll
+                        for (int j = 0; j < NB; ++j) {
+                            sb[j] = half_bits_to_float(sbr[j / 2][j % 2]);
+                        }
+                    });
+                }
+            };
+            if (sb2d) {
+                run_steps([&](int s, ushort2 * sbr) {
                     pl2d_y(psb2, s);
                     pl2d_y(psb1, s);
                     static_for<(NB + 1) / 2>([&](auto h) {
@@ -712,10 +731,16 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
                             sbr[h] = ushort2{ rd2d<b16_16x1, 16 * J, 0, unsigned short>(psb1), 0 };
                         }
                     });
-#pragma unroll
-                    for (int j = 0; j < NB; ++j) {
-                        sb[j] = half_bits_to_float(sbr[j / 2][j % 2]);
-                    }
+                });
+            } else {
+                run_steps([&](int s, ushort2 * sbr) {
+                    static_for<(NB + 1) / 2>([&](auto h) {
+                        constexpr int J = 2 * decltype(h)::value;
+                        // padded columns read 0, they only feed outputs the store drops
+                        const int c = n0 + 16 * J;
+                        sbr[h][0] = c      < N ? SB[(size_t) s * NP + c     ] : 0;
+                        sbr[h][1] = c + 16 < N ? SB[(size_t) s * NP + c + 16] : 0;
+                    });
                 });
             }
         } else if constexpr (WG_M == 1) {
@@ -779,7 +804,9 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
         // a K slice writes its partial result; launch_gemm adds the slices up
         float * out = ks > 1 ? part + (size_t) kz * M * NP : C;
         const int  ldo = ks > 1 ? NP : ldc;
-        const bool s2d = ks > 1 || st2d;
+        // the C surface is N * 4 bytes wide (pitch ldo * 4), so under 16 columns it is not a valid 2D block
+        // surface either: it needs 64 bytes for the width and the pitch
+        const bool s2d = (ks > 1 || st2d) && N >= 16;
         if (s2d) {
             const surf sc(out, N * 4, M, ldo * 4);
 #pragma unroll
