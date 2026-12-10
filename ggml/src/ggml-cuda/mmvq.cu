@@ -889,7 +889,7 @@ static __global__ void mul_mat_vec_q(
     // With at most 32 blocks per row every lane holds one block and the lane sums then go through the same
     // warp_reduce_sum butterfly as the generic path, so the result is unchanged.
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    if constexpr (small_k && type == GGML_TYPE_PTQ1_0 && ncols_dst == 1 && !y_soa && nwarps > 1 && rows_per_cuda_block == nwarps) {
+    if constexpr (small_k && type == GGML_TYPE_PTQ1_0 && ncols_dst == 1 && y_pt && nwarps > 1 && rows_per_cuda_block == nwarps) {
         if (ids != nullptr && blocks_per_row_x <= warp_size) {
             const int  warp   = threadIdx.y;
             const int  lane   = threadIdx.x;

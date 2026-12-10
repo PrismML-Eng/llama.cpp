@@ -516,7 +516,7 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     switch (type) {
         case GGML_TYPE_PTQ1_0:
 #if defined(GGML_USE_HIP)
-            // The PTQ1_0 dp4a tile table only exists for RDNA3; other AMD archs
+            // The PTQ1_0 tile table only exists for RDNA3; other AMD archs
             // (RDNA2/3.5/4, GCN, CDNA) must keep the fp16 dequant + rocBLAS fallback,
             // otherwise pick_tiling returns J == 0 and mul_mat_q aborts.
             mmq_supported =
