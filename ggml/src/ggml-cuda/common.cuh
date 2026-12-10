@@ -1108,7 +1108,7 @@ enum ggml_cuda_q8_1_layout : int {
 // switch both call. This helper does not consult the compute capability.
 static constexpr __host__ __device__ ggml_cuda_q8_1_layout ggml_cuda_q8_1_layout_for(ggml_type type_src0, int ncols_dst, bool has_ids) {
 #if defined(GGML_USE_HIP)
-    // 1122: PTQ1_0 双布局开闸 (mmvq multi/planar kernel 已解封); Q1_0 Q1B 布局仍 CUDA only
+    // PTQ1_0 takes the SoA / planar layouts on HIP as well; Q1_0's Q1B layout stays CUDA only.
     if (type_src0 != GGML_TYPE_PTQ1_0) {
         GGML_UNUSED(ncols_dst); GGML_UNUSED(has_ids);
         return GGML_CUDA_Q8_1_AOS;
@@ -1394,6 +1394,15 @@ static inline ggml_cuda_q8_1_layout ggml_cuda_q8_1_layout_host(ggml_type type_sr
         return GGML_CUDA_Q8_1_PQ2;
     }
     const ggml_cuda_q8_1_layout l = ggml_cuda_q8_1_layout_for(type_src0, ncols_dst, has_ids);
+#if defined(GGML_USE_HIP)
+    // The PTQ1_0 SoA / planar layouts are only validated on RDNA 3.0 (RX 7900 XTX). Every other
+    // AMD GPU (RDNA 2/3.5/4, CDNA, GCN) falls back to the plain block_q8_1 layout and the generic
+    // vec_dot path, which the kernels select through the returned layout.
+    if (type_src0 == GGML_TYPE_PTQ1_0 && l != GGML_CUDA_Q8_1_AOS &&
+        !GGML_CUDA_CC_IS_RDNA3_0(ggml_cuda_info().devices[ggml_cuda_get_device()].cc)) {
+        return GGML_CUDA_Q8_1_AOS;
+    }
+#endif
     if (l == GGML_CUDA_Q8_1_Q1B) {
         // GGML_CUDA_Q1_BITSERIAL=0 keeps the plain block_q8_1 layout (A/B switch)
         static const bool q1b_on = getenv("GGML_CUDA_Q1_BITSERIAL") == nullptr || atoi(getenv("GGML_CUDA_Q1_BITSERIAL")) != 0;

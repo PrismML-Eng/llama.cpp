@@ -46,12 +46,6 @@
 #define PTQ1_0_L2_PREFETCH_PCT       50
 #define PTQ1_0_L2_PREFETCH_BYTES_ADA (8u << 20)
 
-// the PT path is CUDA only; HIP keeps the block_q8_1 layout and the old vec_dot
-static constexpr __host__ __device__ bool ptq1_0_pt_enabled() {
-    // 1122 HIP 放行: pt 专用 launch 几何真开闸（launcher 内 smem>smpb 自检保留兜底）
-    return true;
-}
-
 // rows of the weight matrix one thread handles per K block: more rows reuse
 // each activation piece more often, fewer rows keep the register count down
 static constexpr __host__ __device__ int ptq1_0_pt_rows_per_block(const int ncols_dst) {
@@ -587,7 +581,7 @@ static bool mul_mat_vec_ptq1_0_pt_switch(
         const int ncols_x, const int nrows_x, const int ncols_dst,
         const int stride_row_x, const int stride_col_y, const int stride_col_dst,
         const int nchannels_dst, const int nsamples_dst, cudaStream_t stream) {
-    if (!ptq1_0_pt_enabled() || nchannels_dst != 1 || nsamples_dst != 1 || ncols_x % QK_PTQ1_0 != 0 ||
+    if (nchannels_dst != 1 || nsamples_dst != 1 || ncols_x % QK_PTQ1_0 != 0 ||
         ncols_dst < 1 || ncols_dst > PTQ1_0_PT_MAX_COLS) {
         return false;
     }

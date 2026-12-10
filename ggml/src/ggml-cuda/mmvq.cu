@@ -474,7 +474,7 @@ static constexpr __device__ int get_mmvq_mmid_max_batch_for_device() {
 }
 
 static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_dst, mmvq_parameter_table_id table_id, bool small_k = false, bool halve_iters = false) {
-    if (ptq1_0_pt_enabled() && type == GGML_TYPE_PTQ1_0 && ncols_dst > 1 &&
+    if (type == GGML_TYPE_PTQ1_0 && ncols_dst > 1 &&
         (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_TURING)) {
         // one K partition for every column count, so the fp32 sums of a column
         // do not depend on how many columns share the launch (batch invariance).
@@ -629,7 +629,7 @@ static constexpr __host__ __device__ bool mmvq_two_rows_ncols1(ggml_type type) {
 }
 
 static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1) {
-    if (ptq1_0_pt_enabled() && type == GGML_TYPE_PTQ1_0 && ncols_dst > 1 &&
+    if (type == GGML_TYPE_PTQ1_0 && ncols_dst > 1 &&
         (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_TURING)) {
         return ptq1_0_pt_rows_per_block(ncols_dst);
     }
@@ -1036,7 +1036,6 @@ static __global__ void mul_mat_vec_q(
             }
 #endif
 
-        // 1122 HIP 开闸: PR#218 PTQ1_0 双路径 (SoA multi / planar) 对 HIP 放行, byte_perm 走软件例程
         if constexpr (type == GGML_TYPE_PTQ1_0) {
             GGML_UNUSED(kqs);
             GGML_UNUSED(kby);
@@ -1244,7 +1243,7 @@ static __global__ void mul_mat_vec_q_moe(
         const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t nrows_x,
         const uint32_t stride_row_x, const uint32_t stride_col_y, uint32_t stride_col_dst,
         const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
-        const uint32_t ncols_dst, const uint32_t ids_stride) {
+        const uint32_t ncols_dst, const uint32_t ids_stride, const ggml_cuda_q8_1_layout y_layout) {
     const void    * GGML_CUDA_RESTRICT vx  = vx_ptr;
     const void    * GGML_CUDA_RESTRICT vy  = vy_ptr;
     const int32_t * GGML_CUDA_RESTRICT ids = ids_ptr;
@@ -1313,40 +1312,49 @@ static __global__ void mul_mat_vec_q_moe(
         const int kby = kbx * (qk/QK8_1);
         const int kqs = vdr * (threadIdx.x % (qi/vdr));
 
-#if !defined(GGML_USE_HIP)
         if constexpr (type == GGML_TYPE_PTQ1_0) {
-            // MoE always has ids, so ggml_cuda_q8_1_layout_for picked the planar layout (mmvq-ptq1_0.cuh)
-            const int nblk = ptq1_0_pt_nblk(ncols_x);
-            const char * ycol[1] = { (const char *) y };
-            const block_ptq1_0 * bq[c_rows_per_block];
+            // The activation layout is the host's decision (ggml_cuda_q8_1_layout_host), and the
+            // quantizer already wrote y in that layout: planar (GGML_CUDA_Q8_1_PT) on CUDA and
+            // RDNA 3.0, plain block_q8_1 elsewhere. Read the decision instead of assuming it.
+            if (y_layout == GGML_CUDA_Q8_1_PT) {
+                const int nblk = ptq1_0_pt_nblk(ncols_x);
+                const char * ycol[1] = { (const char *) y };
+                const block_ptq1_0 * bq[c_rows_per_block];
 #pragma unroll
-            for (int i = 0; i < c_rows_per_block; ++i) {
-                bq[i] = (const block_ptq1_0 *) vx + kbx_offset + i*stride_row_x + kbx;
-            }
-            float dots[1][c_rows_per_block];
-            ptq1_0_pt_block_dot<1, c_rows_per_block>(bq, ycol, kbx, nblk, dots);
+                for (int i = 0; i < c_rows_per_block; ++i) {
+                    bq[i] = (const block_ptq1_0 *) vx + kbx_offset + i*stride_row_x + kbx;
+                }
+                float dots[1][c_rows_per_block];
+                ptq1_0_pt_block_dot<1, c_rows_per_block>(bq, ycol, kbx, nblk, dots);
 #pragma unroll
-            for (int i = 0; i < c_rows_per_block; ++i) {
-                tmp[i] += dots[0][i];
-            }
-            if constexpr (has_fusion) {
-                if (use_gate) {
+                for (int i = 0; i < c_rows_per_block; ++i) {
+                    tmp[i] += dots[0][i];
+                }
+                if constexpr (has_fusion) {
+                    if (use_gate) {
 #pragma unroll
-                    for (int i = 0; i < c_rows_per_block; ++i) {
-                        bq[i] = (const block_ptq1_0 *) vgate + kbx_offset + i*stride_row_x + kbx;
+                        for (int i = 0; i < c_rows_per_block; ++i) {
+                            bq[i] = (const block_ptq1_0 *) vgate + kbx_offset + i*stride_row_x + kbx;
+                        }
+                        ptq1_0_pt_block_dot<1, c_rows_per_block>(bq, ycol, kbx, nblk, dots);
+#pragma unroll
+                        for (int i = 0; i < c_rows_per_block; ++i) {
+                            tmp_gate[i] += dots[0][i];
+                        }
                     }
-                    ptq1_0_pt_block_dot<1, c_rows_per_block>(bq, ycol, kbx, nblk, dots);
+                }
+            } else {
 #pragma unroll
-                    for (int i = 0; i < c_rows_per_block; ++i) {
-                        tmp_gate[i] += dots[0][i];
+                for (int i = 0; i < c_rows_per_block; ++i) {
+                    tmp[i] += vec_dot_q_cuda(vx, &y[kby], kbx_offset + i * stride_row_x + kbx, kqs);
+                    if constexpr (has_fusion) {
+                        if (use_gate) {
+                            tmp_gate[i] += vec_dot_q_cuda(vgate, &y[kby], kbx_offset + i * stride_row_x + kbx, kqs);
+                        }
                     }
                 }
             }
-            GGML_UNUSED(kqs);
-            GGML_UNUSED(kby);
-        } else
-#endif
-        {
+        } else {
 #pragma unroll
             for (int i = 0; i < c_rows_per_block; ++i) {
                 tmp[i] += vec_dot_q_cuda(vx, &y[kby], kbx_offset + i*stride_row_x + kbx, kqs);
@@ -1506,7 +1514,7 @@ static void mul_mat_vec_q_moe_launch(
         const uint32_t stride_row_x, const uint32_t stride_col_y, const uint32_t stride_col_dst,
         const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
         const uint32_t ncols_dst, const uint32_t ids_stride,
-        const int warp_size, const int nchannels_dst, cudaStream_t stream) {
+        const int warp_size, const int nchannels_dst, const ggml_cuda_q8_1_layout y_layout, cudaStream_t stream) {
 
     constexpr int rows_per_block = 2; // 2 gives best perf based on tuning
     const int64_t nblocks_rows = (nrows_x + rows_per_block - 1) / rows_per_block;
@@ -1522,13 +1530,13 @@ static void mul_mat_vec_q_moe_launch(
             vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
             stride_row_x, stride_col_y, stride_col_dst,
             stride_channel_x, stride_channel_y, stride_channel_dst,
-            ncols_dst, ids_stride);
+            ncols_dst, ids_stride, y_layout);
     } else {
         ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, false>, launch_params,
             vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
             stride_row_x, stride_col_y, stride_col_dst,
             stride_channel_x, stride_channel_y, stride_channel_dst,
-            ncols_dst, ids_stride);
+            ncols_dst, ids_stride, y_layout);
     }
 }
 
@@ -1562,9 +1570,9 @@ static void mul_mat_vec_q_switch_ncols_dst(
     if constexpr (type == GGML_TYPE_PTQ1_0) {
         // plain 2D PTQ1_0 mat-vec with 2-8 columns: dedicated kernel with full lane utilization,
         // see mmvq-ptq1_0.cuh. One column takes the SoA path: the K-block-stationary kernel where it
-        // applies, otherwise the generic kernel below.
-        // 1122 HIP 放行: verify (2-8 列) 改走 planar 专用 launch 几何, 与 kernel 内 multi 开闸配套
-        if (!ids && !y_soa && mul_mat_vec_ptq1_0_pt_switch(vx, vy, fusion, dst, ncols_x, nrows_x, ncols_dst,
+        // applies, otherwise the generic kernel below. On AMD the PT layout exists only on
+        // validated hardware (ggml_cuda_q8_1_layout_host); AOS falls through to the generic kernel.
+        if (!ids && y_layout == GGML_CUDA_Q8_1_PT && mul_mat_vec_ptq1_0_pt_switch(vx, vy, fusion, dst, ncols_x, nrows_x, ncols_dst,
                                                  stride_row_x, stride_col_y, stride_col_dst,
                                                  nchannels_dst, nsamples_dst, stream)) {
             return;
@@ -1685,7 +1693,7 @@ static void mul_mat_vec_q_switch_ncols_dst(
             vx, vy, ids, fusion, dst, ncols_x, nchannels_y_fd, nrows_x,
             stride_row_x, stride_col_y, stride_col_dst,
             stride_channel_x, stride_channel_y, stride_channel_dst,
-            ncols_dst, ids_stride, warp_size, nchannels_dst, stream);
+            ncols_dst, ids_stride, warp_size, nchannels_dst, y_layout, stream);
         return;
     }
 
@@ -1968,7 +1976,7 @@ bool ggml_cuda_mmvq_ptq1_0_can_fuse_mc(const ggml_tensor * src0, const ggml_tens
 #else
     const int ncols_dst = (int) dst->ne[1];
     if (src0->type != GGML_TYPE_PTQ1_0 || ncols_dst < 2 || ncols_dst > 4 || src0->ne[2] != 1 || src0->ne[3] != 1 ||
-        dst->ne[2] != 1 || dst->ne[3] != 1 || src0->ne[0] % QK_PTQ1_0 != 0 || !ptq1_0_pt_enabled()) {
+        dst->ne[2] != 1 || dst->ne[3] != 1 || src0->ne[0] % QK_PTQ1_0 != 0) {
         return false;
     }
     const int device = ggml_cuda_get_device();

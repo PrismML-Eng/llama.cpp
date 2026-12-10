@@ -900,8 +900,8 @@ static __device__ __forceinline__ float vec_dot_q2_0_q8_1(
     return d2 * d8 * sumi;
 }
 
-// 1122 HIP 开闸: __byte_perm 在 hipcc 是软件例程 (能编, 慢于 v_perm_b32); 性能版待 bench 后按
-// vec_dot_ptq1_0_q8_1 的 __builtin_amdgcn_perm 对照表 (L962 注释) 逐处替换。
+// On HIP the __byte_perm calls below become __builtin_amdgcn_perm (v_perm_b32): hipcc emulates
+// __byte_perm in software, the amdgcn builtin is native hardware.
 // y_col0: activation column 0 base (warp-transposed layout, see ggml_cuda_ptq1_q8_word);
 // kbx_x: absolute PTQ1 block index into vbq; kb: K-block index within the row;
 // stride_col_y: column stride in block_q8_1 units.

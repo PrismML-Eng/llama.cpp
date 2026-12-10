@@ -386,7 +386,6 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     }
 }
 
-// 1122 HIP 放行: PTQ1_0 MMQ tile loader 上 RDNA3（dp4a 桌, __byte_perm 走 HIP shim 与 Q2_K 等 loader 同待遇）
 template <ggml_type type, int J, bool fallback>
 static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_ptq1_0(const char * __restrict__ x, const char * /* gate */,
                                                                        int * __restrict__ x_tile,
