@@ -12512,6 +12512,19 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_PTQ1_0, GGML_TYPE_F32, 4, 2, false, 70, n, 2048));
         test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_PQ2_0, GGML_TYPE_F32, 4, 2, false, 70, n, 2048));
     }
+    // PQ2_0 / PTQ1_0 on the SYCL XMX path: narrow 2D surfaces and every GEMM tile branch. The weight rows (m)
+    // include 16 or fewer, where the scale surface is only NP * 2 = 32 bytes wide and the C store surface (N * 4
+    // bytes) is narrower than the 64-byte 2D block; the token counts (n) are all past the 8-row GEMV cutoff and
+    // cover M = 17..32 and, with K = 6144, the K >= 6144 tile branch of M = 33..64
+    for (ggml_type t : { GGML_TYPE_PQ2_0, GGML_TYPE_PTQ1_0 }) {
+        for (int64_t m : { 1, 8, 15, 16, 17, 67 }) {
+            for (int64_t n : { 9, 17, 33, 65, 129 }) {
+                for (int64_t k : { 1024, 6144 }) {
+                    test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32, m, n, k, { 1, 1 }, { 1, 1 }));
+                }
+            }
+        }
+    }
     // PTQ1_0 1..8-row batches on shapes the SYCL T2 path takes (N % 16 == 0, K % 128 == 0): with GGML_SYCL_PTQ1_T2=all
     // they run on the GEMV, and with GGML_SYCL_T2_VGEMM_MIN=k the k..8-row ones on GemmMT in the GEMV's K-slice order
     // (N <= 8192: 4 slices, N > 8192: 2)
