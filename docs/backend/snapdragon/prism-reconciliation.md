@@ -32,4 +32,4 @@ For matched performance comparisons:
 4. Alternate baseline and candidate runs. Measure prefill, decode, long-context decode and multi-token verification separately.
 5. Attribute a gain to an optimization only with a matched switch-off control. Do not compare chat/speculative timings directly with autoregressive llama-bench timings.
 
-At this checkpoint, upstream and public baseline Android/v81 builds pass. Candidate CPU quantization tests and five selected depthwise cases pass; the candidate Android/DSP build and device gates remain pending. No candidate speedup or full-model numerical qualification is claimed.
+At this checkpoint, upstream, public baseline and candidate Android/v81 builds pass. Candidate CPU quantization tests and five selected depthwise cases pass. Device execution and model-quality gates remain pending. No candidate speedup or full-model numerical qualification is claimed.
