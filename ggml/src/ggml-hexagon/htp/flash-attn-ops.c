@@ -233,7 +233,7 @@ static uint32_t fa_scan_active_blocks(
         return n_kv_blocks;
     }
 
-    const dma_addr_t m_src = mask->data + q_start * mask->nb[1] + im2 * mask->nb[2] + im3 * mask->nb[3];
+    const dma_addr_t m_src = mask->data + (uint64_t) q_start * mask->nb[1] + (uint64_t) im2 * mask->nb[2] + (uint64_t) im3 * mask->nb[3];
     dma_queue_push(dma_q, dma_make_data(vtcm_scratch, m_src), row_stride, mask->nb[1], row_bytes, n_rows_q);
     const uint8_t * m_buf = (const uint8_t *) dma_queue_pop(dma_q).dst;
 
@@ -714,7 +714,7 @@ static void flash_attn_ext_f16_thread(const htp_thread_t * th, unsigned int nth,
         if (mask) {
             const uint32_t im2 = fastmodulo(iq2, mask->ne[2], &factx->src3_div2);
             const uint32_t im3 = fastmodulo(iq3, mask->ne[3], &factx->src3_div3);
-            mp_base = mask->data + iq1*mask->nb[1] + im2*mask->nb[2] + im3*mask->nb[3];
+            mp_base = mask->data + (uint64_t) iq1*mask->nb[1] + (uint64_t) im2*mask->nb[2] + (uint64_t) im3*mask->nb[3];
             if (!factx->shared_active_blocks && mp_base != prev_mp_base) {
                 n_active_blocks = fa_scan_active_blocks(
                     dma_q, mask, iq1, 1, im2, im3, nek1, FLASH_ATTN_BLOCK_SIZE,
@@ -750,7 +750,7 @@ static void flash_attn_ext_f16_thread(const htp_thread_t * th, unsigned int nth,
             fa_hvx_zero_acc(vkq_dst, dv_zero_elems);
 
             // Fetch Q row g
-            const dma_addr_t q_row_ptr = q->data + r_iq1*nbq1 + r_iq2*nbq2 + r_iq3*nbq3;
+            const dma_addr_t q_row_ptr = q->data + (uint64_t) r_iq1*nbq1 + (uint64_t) r_iq2*nbq2 + (uint64_t) r_iq3*nbq3;
             dma_queue_push(dma_q, dma_make_data(q_dst, q_row_ptr), factx->size_q_row_padded, nbq1, size_q_row, 1);
         }
 
@@ -761,12 +761,12 @@ static void flash_attn_ext_f16_thread(const htp_thread_t * th, unsigned int nth,
             const uint32_t current_block_size = MIN(FLASH_ATTN_BLOCK_SIZE, nek1 - ic_start);
 
             // K
-            const dma_addr_t k_src = k->data + ic_start*nbk1 + ik2*nbk2 + ik3*nbk3;
+            const dma_addr_t k_src = k->data + (uint64_t) ic_start*nbk1 + (uint64_t) ik2*nbk2 + (uint64_t) ik3*nbk3;
             uint8_t * k_dst = spad_k + (step % 2) * factx->size_k_block;
             dma_queue_push(dma_q, dma_make_data(k_dst, k_src), factx->size_k_row_padded, nbk1, size_k_row, current_block_size);
 
             // V
-            const dma_addr_t v_src = v->data + ic_start*nbv1 + iv2*nbv2 + iv3*nbv3;
+            const dma_addr_t v_src = v->data + (uint64_t) ic_start*nbv1 + (uint64_t) iv2*nbv2 + (uint64_t) iv3*nbv3;
             uint8_t * v_dst = spad_v + (step % 2) * factx->size_v_block;
             dma_queue_push(dma_q, dma_make_data(v_dst, v_src), factx->size_v_row_padded, nbv1, size_v_row, current_block_size);
 
@@ -819,7 +819,7 @@ static void flash_attn_ext_f16_thread(const htp_thread_t * th, unsigned int nth,
                     const uint32_t next_ic_start = next_ib * FLASH_ATTN_BLOCK_SIZE;
                     const uint32_t next_block_size = MIN(FLASH_ATTN_BLOCK_SIZE, nek1 - next_ic_start);
 
-                    const dma_addr_t k_src = k->data + next_ic_start*nbk1 + ik2*nbk2 + ik3*nbk3;
+                    const dma_addr_t k_src = k->data + (uint64_t) next_ic_start*nbk1 + (uint64_t) ik2*nbk2 + (uint64_t) ik3*nbk3;
                     dma_queue_push(dma_q, dma_make_data(k_base, k_src), factx->size_k_row_padded, nbk1, size_k_row, next_block_size);
                 }
 
@@ -834,7 +834,7 @@ static void flash_attn_ext_f16_thread(const htp_thread_t * th, unsigned int nth,
                     const uint32_t next_block_size = MIN(FLASH_ATTN_BLOCK_SIZE, nek1 - next_ic_start);
 
                     // V
-                    const dma_addr_t v_src = v->data + next_ic_start*nbv1 + iv2*nbv2 + iv3*nbv3;
+                    const dma_addr_t v_src = v->data + (uint64_t) next_ic_start*nbv1 + (uint64_t) iv2*nbv2 + (uint64_t) iv3*nbv3;
                     dma_queue_push(dma_q, dma_make_data(v_base, v_src), factx->size_v_row_padded, nbv1, size_v_row, next_block_size);
 
                     // Mask
@@ -876,7 +876,7 @@ static void flash_attn_ext_f16_thread(const htp_thread_t * th, unsigned int nth,
             const uint32_t r_iq2 = fastdiv(head_ir - r_iq3*neq2*neq1, &factx->src0_div1);
             const uint32_t r_iq1 = (head_ir - r_iq3*neq2*neq1 - r_iq2 * neq1);
 
-            const dma_addr_t dst_addr = dst->data + r_iq2 * dst->nb[1] + r_iq1 * dst->nb[2] + r_iq3 * dst->nb[3];
+            const dma_addr_t dst_addr = dst->data + (uint64_t) r_iq2 * dst->nb[1] + (uint64_t) r_iq1 * dst->nb[2] + (uint64_t) r_iq3 * dst->nb[3];
 
             if (dst->type == HTP_TYPE_F32) {
                 fa_hvx_finalize_dealt_row_f32(VKQ32, VKQ32, DV, scale_out);
@@ -975,7 +975,7 @@ static void flash_attn_ext_f16_split_kv_thread(const htp_thread_t * th, unsigned
         vkq_ptrs[g] = vkq_dst;
         fa_hvx_zero_acc(vkq_dst, dv_zero_elems);
 
-        const dma_addr_t q_row_ptr = q->data + qh * nbq2;
+        const dma_addr_t q_row_ptr = q->data + (uint64_t) qh * nbq2;
         dma_queue_push(dma_q, dma_make_data(q_dst, q_row_ptr), factx->size_q_row_padded, nbq1, size_q_row, 1);
     }
 
@@ -986,11 +986,11 @@ static void flash_attn_ext_f16_split_kv_thread(const htp_thread_t * th, unsigned
         const uint32_t ic_start           = ib * FLASH_ATTN_BLOCK_SIZE;
         const uint32_t current_block_size = MIN(FLASH_ATTN_BLOCK_SIZE, nek1 - ic_start);
 
-        const dma_addr_t k_src = k->data + ic_start * nbk1 + kv_head * nbk2;
+        const dma_addr_t k_src = k->data + (uint64_t) ic_start * nbk1 + (uint64_t) kv_head * nbk2;
         uint8_t *        k_dst = spad_k + (p & 1) * factx->size_k_block;
         dma_queue_push(dma_q, dma_make_data(k_dst, k_src), factx->size_k_row_padded, nbk1, size_k_row, current_block_size);
 
-        const dma_addr_t v_src = v->data + ic_start * nbv1 + kv_head * nbv2;
+        const dma_addr_t v_src = v->data + (uint64_t) ic_start * nbv1 + (uint64_t) kv_head * nbv2;
         uint8_t *        v_dst = spad_v + (p & 1) * factx->size_v_block;
         dma_queue_push(dma_q, dma_make_data(v_dst, v_src), factx->size_v_row_padded, nbv1, size_v_row, current_block_size);
 
@@ -1039,7 +1039,7 @@ static void flash_attn_ext_f16_split_kv_thread(const htp_thread_t * th, unsigned
                 const uint32_t next_ic_start   = next_ib * FLASH_ATTN_BLOCK_SIZE;
                 const uint32_t next_block_size = MIN(FLASH_ATTN_BLOCK_SIZE, nek1 - next_ic_start);
 
-                const dma_addr_t k_src = k->data + next_ic_start * nbk1 + kv_head * nbk2;
+                const dma_addr_t k_src = k->data + (uint64_t) next_ic_start * nbk1 + (uint64_t) kv_head * nbk2;
                 dma_queue_push(dma_q, dma_make_data(k_base, k_src), factx->size_k_row_padded, nbk1, size_k_row, next_block_size);
             }
 
@@ -1052,7 +1052,7 @@ static void flash_attn_ext_f16_split_kv_thread(const htp_thread_t * th, unsigned
                 const uint32_t next_ic_start   = next_ib * FLASH_ATTN_BLOCK_SIZE;
                 const uint32_t next_block_size = MIN(FLASH_ATTN_BLOCK_SIZE, nek1 - next_ic_start);
 
-                const dma_addr_t v_src = v->data + next_ic_start * nbv1 + kv_head * nbv2;
+                const dma_addr_t v_src = v->data + (uint64_t) next_ic_start * nbv1 + (uint64_t) kv_head * nbv2;
                 dma_queue_push(dma_q, dma_make_data(v_base, v_src), factx->size_v_row_padded, nbv1, size_v_row, next_block_size);
 
                 if (mask) {
@@ -1167,7 +1167,7 @@ static void flash_attn_ext_f16_split_merge_thread(const htp_thread_t * th, unsig
             fa_hvx_merge_and_store_row_f16(out_ptr, spad_a_base, factx->size_vkq_acc, splits_per_kv, scales, DV);
         }
 
-        const dma_addr_t dst_addr = dst->data + q_head * dst->nb[1];
+        const dma_addr_t dst_addr = dst->data + (uint64_t) q_head * dst->nb[1];
         dma_queue_push(dma_q, dma_make_data(dst_addr, out_ptr), row_bytes, row_bytes, row_bytes, 1);
 
         htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_O_PROC, q_head);
@@ -1688,7 +1688,7 @@ static void fa_push_o_dma(dma_queue *                   dma_q,
                           const struct fastdiv_values * div_G,
                           size_t                        row_off,
                           size_t                        n_rows) {
-    const dma_addr_t dst_base = dst->data + ib3 * dst->nb[3] + (kv_head * G) * dst->nb[1];
+    const dma_addr_t dst_base = dst->data + (uint64_t) ib3 * dst->nb[3] + ((uint64_t) kv_head * G) * dst->nb[1];
 
     if (G == 1) {
         const dma_addr_t d = dst_base + (q_start + row_off) * dst->nb[2];
@@ -2879,7 +2879,7 @@ static void fa_w8a8_o_accum_thread(const htp_thread_t * th, unsigned int n, unsi
     }
 
     struct htp_thread_trace * tr = th->trace;
-    htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_O_PROC, (uint16_t) (args->q_start * factx->G + q_start_idx * 4));
+    htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_O_PROC, (uint16_t) ((size_t) args->q_start * factx->G + (size_t) q_start_idx * 4));
 
     const size_t    DV        = factx->DV;
     const size_t    n_v_tiles = DV / HMX_W8A8_TILE_N_COLS;
@@ -2922,7 +2922,7 @@ static void fa_w8a8_o_accum_thread(const htp_thread_t * th, unsigned int n, unsi
         }
     }
 
-    htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_O_PROC, (uint16_t) (args->q_start * factx->G + q_start_idx * 4));
+    htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_O_PROC, (uint16_t) ((size_t) args->q_start * factx->G + (size_t) q_start_idx * 4));
 }
 
 static void fa_phase_w8a8_o_accum(struct hmx_fa_context * factx,
@@ -3237,7 +3237,7 @@ static inline void fa_push_q_dma(dma_queue *               dma_q,
                                  uint32_t                  n_rows_q,
                                  size_t                    q_elem_row_bytes,
                                  bool                      q_transposed) {
-    const dma_addr_t q_ptr      = q->data + q_start * q->nb[1] + (kv_head * G) * q->nb[2] + ib3 * q->nb[3];
+    const dma_addr_t q_ptr      = q->data + (uint64_t) q_start * q->nb[1] + ((uint64_t) kv_head * G) * q->nb[2] + (uint64_t) ib3 * q->nb[3];
     const size_t     q_inner_nb = q_transposed ? q->nb[1] : q->nb[2];
     const size_t     q_outer_nb = q_transposed ? q->nb[2] : q->nb[1];
     const size_t     n_inner    = q_transposed ? n_rows_q : G;
@@ -3282,10 +3282,10 @@ static void fa_push_mask_dma_gqa(
     for (uint32_t g = 0; g < G; ++g) {
         const uint32_t h_idx = kv_head * G + g;
         const uint32_t im2 = fastmodulo(h_idx, mask->ne[2], &factx->src3_div2);
-        const dma_addr_t ms_src = mask->data + q_start * mask->nb[1] +
-                                  im2 * mask->nb[2] + im3 * mask->nb[3] + kv_start * sizeof(__fp16);
+        const dma_addr_t ms_src = mask->data + (uint64_t) q_start * mask->nb[1] +
+                                  (uint64_t) im2 * mask->nb[2] + (uint64_t) im3 * mask->nb[3] + (uint64_t) kv_start * sizeof(__fp16);
         uint8_t * ms_dst = (uint8_t *) factx->vtcm_mask_buf + g * m_line_bytes;
-        dma_queue_push(dma_q, dma_make_data(ms_dst, ms_src), G * m_line_bytes, mask->nb[1], kv_rows * sizeof(__fp16), n_rows_q);
+        dma_queue_push(dma_q, dma_make_data(ms_dst, ms_src), (size_t) G * m_line_bytes, mask->nb[1], (size_t) kv_rows * sizeof(__fp16), n_rows_q);
     }
 }
 
@@ -3301,14 +3301,14 @@ static inline void fa_prefetch_block(dma_queue * dma_q, const struct htp_tensor 
                                      size_t m_line_bytes, size_t n_rows_q, size_t nek1, size_t prefetch_buf, struct hmx_fa_context * factx) {
     const uint32_t  prefetch_start = b * Bc;
     const uint32_t  prefetch_rows  = hex_smin(Bc, nek1 - prefetch_start);
-    const dma_addr_t k_prefetch_src = k->data + prefetch_start * k->nb[1] + ik2 * k->nb[2] + ik3 * k->nb[3];
+    const dma_addr_t k_prefetch_src = k->data + (uint64_t) prefetch_start * k->nb[1] + (uint64_t) ik2 * k->nb[2] + (uint64_t) ik3 * k->nb[3];
     dma_queue_push(dma_q, dma_make_data(factx->vtcm_k_fp16[prefetch_buf], k_prefetch_src), size_k_row_padded, k->nb[1], size_k_row, prefetch_rows);
-    const dma_addr_t v_prefetch_src = v->data + prefetch_start * v->nb[1] + iv2 * v->nb[2] + iv3 * v->nb[3];
+    const dma_addr_t v_prefetch_src = v->data + (uint64_t) prefetch_start * v->nb[1] + (uint64_t) iv2 * v->nb[2] + (uint64_t) iv3 * v->nb[3];
     dma_queue_push(dma_q, dma_make_data(factx->vtcm_v_fp16[prefetch_buf], v_prefetch_src), size_v_row_padded, v->nb[1], size_v_row, prefetch_rows);
 
     if (mask) {
         if (__builtin_expect(factx->mask_broadcast, true)) {
-            const dma_addr_t ms_src = mask->data + q_start * mask->nb[1] + im3 * mask->nb[3] + prefetch_start * sizeof(__fp16);
+            const dma_addr_t ms_src = mask->data + (uint64_t) q_start * mask->nb[1] + (uint64_t) im3 * mask->nb[3] + (uint64_t) prefetch_start * sizeof(__fp16);
             dma_cache_fa_push(dma_q, factx->m_cache, ms_src, m_line_bytes, mask->nb[1], prefetch_rows * sizeof(__fp16), n_rows_q);
         } else {
             fa_push_mask_dma_gqa(dma_q, mask, q_start, im3, prefetch_start, kv_head, G, m_line_bytes, prefetch_rows, n_rows_q, factx);
@@ -3578,7 +3578,7 @@ int hmx_flash_attn_ext(struct htp_ops_context * octx) {
         hvx_splat_u8_a((char *) factx.vtcm_v_fp16[0], 0, v_buf_bytes);
         hvx_splat_u8_a((char *) factx.vtcm_v_fp16[1], 0, v_buf_bytes);
         // Flat-Q DMA scratch
-        const size_t q_dma_bytes = hex_align_up(factx.g_br * DK * (factx.is_q_fp32 ? sizeof(float) : sizeof(__fp16)), 128);
+        const size_t q_dma_bytes = hex_align_up((size_t) factx.g_br * DK * (factx.is_q_fp32 ? sizeof(float) : sizeof(__fp16)), 128);
         hvx_splat_u8_a((char *) factx.vtcm_q_dma, 0, q_dma_bytes);
     }
 
@@ -3616,7 +3616,7 @@ int hmx_flash_attn_ext(struct htp_ops_context * octx) {
         const uint32_t im3 = mask ? fastmodulo(ib3, mask->ne[3], &factx.src3_div3) : 0;
         for (uint32_t q_start = q_start_min; q_start < q_start_max; q_start += Br) {
             const uint32_t n_rows_q       = hex_smin(Br, neq1 - q_start);
-            const size_t   n_rows_g       = n_rows_q * G;
+            const size_t   n_rows_g       = (size_t) n_rows_q * G;
             const size_t   g_br_actual    = hex_align_up(n_rows_g, HMX_FP16_TILE_N_ROWS);
             const size_t   n_row_tiles    = g_br_actual / HMX_FP16_TILE_N_ROWS;
             const uint32_t n_row_tiles_64 = (uint32_t) hmx_ceil_div(n_rows_g, HMX_W8A8_ACT_TILE_N_ROWS);
@@ -3653,15 +3653,15 @@ int hmx_flash_attn_ext(struct htp_ops_context * octx) {
                     fa_push_q_dma(dma_q, q, factx.vtcm_q_dma, q_start, kv_head, ib3, factx.G, n_rows_q, q_elem_row_bytes, q_transposed);
 
                     if (n_active_blocks > 0) {
-                        const dma_addr_t k_src = k->data + b0_start * k->nb[1] + ik2 * k->nb[2] + ik3 * k->nb[3];
+                        const dma_addr_t k_src = k->data + (uint64_t) b0_start * k->nb[1] + (uint64_t) ik2 * k->nb[2] + (uint64_t) ik3 * k->nb[3];
                         dma_queue_push(dma_q, dma_make_data(factx.vtcm_k_fp16[0], k_src), size_k_row_padded, k->nb[1], size_k_row, b0_rows);
 
-                        const dma_addr_t v_src = v->data + b0_start * v->nb[1] + iv2 * v->nb[2] + iv3 * v->nb[3];
+                        const dma_addr_t v_src = v->data + (uint64_t) b0_start * v->nb[1] + (uint64_t) iv2 * v->nb[2] + (uint64_t) iv3 * v->nb[3];
                         dma_queue_push(dma_q, dma_make_data(factx.vtcm_v_fp16[0], v_src), size_v_row_padded, v->nb[1], size_v_row, b0_rows);
 
                         if (factx.pipeline && mask) {
                             if (__builtin_expect(factx.mask_broadcast, true)) {
-                                const dma_addr_t ms_src = mask->data + q_start * mask->nb[1] + im3 * mask->nb[3] + b0_start * sizeof(__fp16);
+                                const dma_addr_t ms_src = mask->data + (uint64_t) q_start * mask->nb[1] + (uint64_t) im3 * mask->nb[3] + (uint64_t) b0_start * sizeof(__fp16);
                                 dma_cache_fa_push(dma_q, factx.m_cache, ms_src, m_line_bytes, mask->nb[1], b0_rows * sizeof(__fp16), n_rows_q);
                             } else {
                                 fa_push_mask_dma_gqa(dma_q, mask, q_start, im3, b0_start, kv_head, G, m_line_bytes, b0_rows, n_rows_q, &factx);
@@ -3913,7 +3913,7 @@ int hmx_flash_attn_ext(struct htp_ops_context * octx) {
 
                         if (mask) {
                             if (__builtin_expect(factx.mask_broadcast, true)) {
-                                const dma_addr_t ms_src = mask->data + q_start * mask->nb[1] + im3 * mask->nb[3] + kv_start * sizeof(__fp16);
+                                const dma_addr_t ms_src = mask->data + (uint64_t) q_start * mask->nb[1] + (uint64_t) im3 * mask->nb[3] + (uint64_t) kv_start * sizeof(__fp16);
                                 dma_cache_fa_push(dma_q, factx.m_cache, ms_src, m_line_bytes, mask->nb[1], kv_rows * sizeof(__fp16), n_rows_q);
                             } else {
                                 fa_push_mask_dma_gqa(dma_q, mask, q_start, im3, kv_start, kv_head, G, m_line_bytes, kv_rows, n_rows_q, &factx);
@@ -3925,9 +3925,9 @@ int hmx_flash_attn_ext(struct htp_ops_context * octx) {
                             const uint32_t  prefetch_start = prefetch_blk * Bc;
                             const uint32_t  prefetch_rows  = hex_smin(Bc, nek1 - prefetch_start);
                             const size_t    prefetch_buf   = 1 - buf_idx;
-                            const dma_addr_t k_prefetch_src = k->data + prefetch_start * k->nb[1] + ik2 * k->nb[2] + ik3 * k->nb[3];
+                            const dma_addr_t k_prefetch_src = k->data + (uint64_t) prefetch_start * k->nb[1] + (uint64_t) ik2 * k->nb[2] + (uint64_t) ik3 * k->nb[3];
                             dma_queue_push(dma_q, dma_make_data(factx.vtcm_k_fp16[prefetch_buf], k_prefetch_src), size_k_row_padded, k->nb[1], size_k_row, prefetch_rows);
-                            const dma_addr_t v_prefetch_src = v->data + prefetch_start * v->nb[1] + iv2 * v->nb[2] + iv3 * v->nb[3];
+                            const dma_addr_t v_prefetch_src = v->data + (uint64_t) prefetch_start * v->nb[1] + (uint64_t) iv2 * v->nb[2] + (uint64_t) iv3 * v->nb[3];
                             dma_queue_push(dma_q, dma_make_data(factx.vtcm_v_fp16[prefetch_buf], v_prefetch_src), size_v_row_padded, v->nb[1], size_v_row, prefetch_rows);
                         }
 
@@ -4066,15 +4066,15 @@ int hmx_flash_attn_ext(struct htp_ops_context * octx) {
                         const uint32_t next_ik2 = next_kv_head;
                         const uint32_t next_iv2 = next_kv_head;
 
-                        const dma_addr_t next_k_src = k->data + b0_start * k->nb[1] + next_ik2 * k->nb[2] + ik3 * k->nb[3];
+                        const dma_addr_t next_k_src = k->data + (uint64_t) b0_start * k->nb[1] + (uint64_t) next_ik2 * k->nb[2] + (uint64_t) ik3 * k->nb[3];
                         dma_queue_push(dma_q, dma_make_data(factx.vtcm_k_fp16[0], next_k_src), size_k_row_padded, k->nb[1], size_k_row, b0_rows);
 
-                        const dma_addr_t next_v_src = v->data + b0_start * v->nb[1] + next_iv2 * v->nb[2] + iv3 * v->nb[3];
+                        const dma_addr_t next_v_src = v->data + (uint64_t) b0_start * v->nb[1] + (uint64_t) next_iv2 * v->nb[2] + (uint64_t) iv3 * v->nb[3];
                         dma_queue_push(dma_q, dma_make_data(factx.vtcm_v_fp16[0], next_v_src), size_v_row_padded, v->nb[1], size_v_row, b0_rows);
 
                         if (factx.pipeline && mask) {
                             if (__builtin_expect(factx.mask_broadcast, true)) {
-                                const dma_addr_t ms_src = mask->data + q_start * mask->nb[1] + im3 * mask->nb[3] + b0_start * sizeof(__fp16);
+                                const dma_addr_t ms_src = mask->data + (uint64_t) q_start * mask->nb[1] + (uint64_t) im3 * mask->nb[3] + (uint64_t) b0_start * sizeof(__fp16);
                                 dma_cache_fa_push(dma_q, factx.m_cache, ms_src, m_line_bytes, mask->nb[1], b0_rows * sizeof(__fp16), n_rows_q);
                             } else {
                                 fa_push_mask_dma_gqa(dma_q, mask, q_start, im3, b0_start, next_kv_head, G, m_line_bytes, b0_rows, n_rows_q, &factx);

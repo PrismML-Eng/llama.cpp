@@ -853,8 +853,8 @@ static void binary_thread_vector_same_shape(const htp_thread_t * th, unsigned in
         i02 = fastdiv(rem, &bctx->src0_dim1_div);
         i01 = rem - i02 * ne01;
 
-        dma_addr_t src0_curr = src0->data + i03 * nb03 + i02 * nb02 + i01 * nb01;
-        dma_addr_t dst_curr  = dst->data  + i03 * nb3  + i02 * nb2  + i01 * nb1;
+        dma_addr_t src0_curr = src0->data + (uint64_t) i03 * nb03 + (uint64_t) i02 * nb02 + (uint64_t) i01 * nb01;
+        dma_addr_t dst_curr  = dst->data  + (uint64_t) i03 * nb3  + (uint64_t) i02 * nb2  + (uint64_t) i01 * nb1;
 
         uint8_t * s0_spad = src0_spad_base + spad_idx * src0_spad_half;
         uint8_t * s1_spad = src1_spad_base + spad_idx * src1_spad_half;
@@ -867,7 +867,7 @@ static void binary_thread_vector_same_shape(const htp_thread_t * th, unsigned in
             uint32_t is3 = (src_s->ne[3] == 1) ? 0 : i03;
             uint32_t is2 = (src_s->ne[2] == 1) ? 0 : i02;
             uint32_t is1 = (src_s->ne[1] == 1) ? 0 : i01;
-            dma_addr_t s_curr = src_s->data + is3 * src_s->nb[3] + is2 * src_s->nb[2] + is1 * src_s->nb[1];
+            dma_addr_t s_curr = src_s->data + (uint64_t) is3 * src_s->nb[3] + (uint64_t) is2 * src_s->nb[2] + (uint64_t) is1 * src_s->nb[1];
             uint8_t * s_spad = s1_spad + (s - 1) * 2 * src1_spad_half;
             dma_queue_push(dma_q, dma_make_data(s_spad, s_curr), bctx->src1_row_size_aligned, src_s->nb[1], src1_row_size, current_block_size);
         }
@@ -899,7 +899,7 @@ static void binary_thread_vector_same_shape(const htp_thread_t * th, unsigned in
         rem = ir - i03 * (ne02 * ne01);
         i02 = fastdiv(rem, &bctx->src0_dim1_div);
         i01 = rem - i02 * ne01;
-        dma_addr_t dst_curr = dst->data + i03 * nb3 + i02 * nb2 + i01 * nb1;
+        dma_addr_t dst_curr = dst->data + (uint64_t) i03 * nb3 + (uint64_t) i02 * nb2 + (uint64_t) i01 * nb1;
         dma_queue_push(dma_q, dma_make_data(dst_curr, d_spad), nb1, bctx->dst_row_size_aligned, dst_row_size, current_block_size);
 
         if (ir_prefetch < end_row) {
@@ -910,7 +910,7 @@ static void binary_thread_vector_same_shape(const htp_thread_t * th, unsigned in
             p02 = fastdiv(prem, &bctx->src0_dim1_div);
             p01 = prem - p02 * ne01;
 
-            dma_addr_t s0_next = src0->data + p03 * nb03 + p02 * nb02 + p01 * nb01;
+            dma_addr_t s0_next = src0->data + (uint64_t) p03 * nb03 + (uint64_t) p02 * nb02 + (uint64_t) p01 * nb01;
             dma_queue_push(dma_q, dma_make_data(s0_spad, s0_next), bctx->src0_row_size_aligned, nb01, src0_row_size, next_block_size);
 
             for (uint32_t s = 1; s < n_srcs; s++) {
@@ -918,7 +918,7 @@ static void binary_thread_vector_same_shape(const htp_thread_t * th, unsigned in
                 uint32_t ps3 = (src_s->ne[3] == 1) ? 0 : p03;
                 uint32_t ps2 = (src_s->ne[2] == 1) ? 0 : p02;
                 uint32_t ps1 = (src_s->ne[1] == 1) ? 0 : p01;
-                dma_addr_t s_next = src_s->data + ps3 * src_s->nb[3] + ps2 * src_s->nb[2] + ps1 * src_s->nb[1];
+                dma_addr_t s_next = src_s->data + (uint64_t) ps3 * src_s->nb[3] + (uint64_t) ps2 * src_s->nb[2] + (uint64_t) ps1 * src_s->nb[1];
                 uint8_t * s_spad = s1_spad + (s - 1) * 2 * src1_spad_half;
                 dma_queue_push(dma_q, dma_make_data(s_spad, s_next), bctx->src1_row_size_aligned, src_s->nb[1], src1_row_size, next_block_size);
             }
@@ -1740,7 +1740,7 @@ static int execute_op_binary(struct htp_ops_context * octx) {
             if (src1->nb[0] == src1_elem_size) {
                 for (uint32_t i13 = 0; i13 < ne13; i13++) {
                     for (uint32_t i12 = 0; i12 < ne12; i12++) {
-                        dma_addr_t src_addr = src1->data + i13 * src1->nb[3] + i12 * src1->nb[2];
+                        dma_addr_t src_addr = src1->data + (uint64_t) i13 * src1->nb[3] + (uint64_t) i12 * src1->nb[2];
                         uint8_t * dst_ptr = vtcm_src1 + (i13 * ne12 * ne11 + i12 * ne11) * row_bytes;
                         while (!dma_queue_push(dma_q, dma_make_data(dst_ptr, src_addr),
                                                row_bytes, src1->nb[1], row_bytes, ne11)) {
@@ -1752,7 +1752,7 @@ static int execute_op_binary(struct htp_ops_context * octx) {
                 for (uint32_t i13 = 0; i13 < ne13; i13++) {
                     for (uint32_t i12 = 0; i12 < ne12; i12++) {
                         for (uint32_t i11 = 0; i11 < ne11; i11++) {
-                            dma_addr_t src_addr = src1->data + i13 * src1->nb[3] + i12 * src1->nb[2] + i11 * src1->nb[1];
+                            dma_addr_t src_addr = src1->data + (uint64_t) i13 * src1->nb[3] + (uint64_t) i12 * src1->nb[2] + (uint64_t) i11 * src1->nb[1];
                             uint8_t * dst_ptr = vtcm_src1 + ((i13 * ne12 * ne11 + i12 * ne11 + i11) * src1->ne[0]) * src1_elem_size;
                             while (!dma_queue_push(dma_q, dma_make_data(dst_ptr, src_addr),
                                                    src1_elem_size, src1->nb[0], src1_elem_size, src1->ne[0])) {
