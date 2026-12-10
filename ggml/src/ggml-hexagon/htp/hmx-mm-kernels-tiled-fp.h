@@ -2032,4 +2032,3 @@ static inline bool resolve_fp16_output_glu_fns(
                                                       : transfer_output_chunk_fp16_glu_fp32;
     return true;
 }
-
