@@ -13784,7 +13784,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (int kv : { 1024, 2048, }) {
         for (int hs : { 64, 128, 256, }) {
             for (int nb : { 32, 64, }) {
-                for (ggml_type type_KV : { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, }) {
+                for (ggml_type type_KV : { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_PQ2_0M, }) {
+                    if (type_KV == GGML_TYPE_PQ2_0M && hs < 128) continue;
                     test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 8, {4, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, type_KV, type_KV));
                 }
             }
@@ -13797,7 +13798,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         for (int hs : { 128, 256, }) {
             for (int nb : { 1, 2, 3, 4, 5, 8, }) {
                 for (std::array<int64_t, 2> nr23 : { std::array<int64_t, 2>{4, 1}, std::array<int64_t, 2>{2, 1}, }) {
-                    for (ggml_type type_KV : { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, }) {
+                    for (ggml_type type_KV : { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_PQ2_0M, }) {
                         test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, nr23, kv, nb, true, false, 0, 0, GGML_PREC_F32, type_KV, type_KV));
                     }
                 }
