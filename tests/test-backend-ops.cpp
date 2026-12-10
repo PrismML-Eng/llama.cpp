@@ -6593,6 +6593,192 @@ struct test_rot_matvec : public test_case {
     void initialize_tensors(ggml_context * ctx) override { arclab_init(ctx); }
 };
 
+// SWIGLU(mul_mat(wg, x), mul_mat(wu, x)) where only the gate takes the XMX path: the gate is run late, at the GLU.
+// rot: the GLU feeds MUL(signs) -> RESHAPE -> Hadamard MUL_MAT, the GGML_SYCL_GLU_ROT pattern.
+struct test_xmx_deferred_glu : public test_case {
+    const ggml_type type; const int64_t K, N, M; const bool rot;
+    std::vector<ggml_tensor *> outs;
+    test_xmx_deferred_glu(ggml_type type, int64_t K, int64_t N, int64_t M, bool rot)
+        : type(type), K(K), N(N), M(M), rot(rot) {}
+    std::string op_desc(ggml_tensor *) override { return "XMX_DEFERRED_GLU"; }
+    std::string vars() override { return VARS_TO_STR5(type, K, N, M, rot); }
+    bool run_whole_graph() override { return true; }
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return outs; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, M); ggml_set_name(x, "x");
+        ggml_tensor * wg = ggml_new_tensor_2d(ctx, type, K, N); ggml_set_name(wg, "wg");
+        // F32 up weight: not an XMX mat-mul, so the gate + up pair fusion does not apply
+        ggml_tensor * wu = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, N); ggml_set_name(wu, "wu");
+        ggml_tensor * g  = ggml_mul_mat(ctx, wg, x);
+        ggml_tensor * u  = ggml_mul_mat(ctx, wu, x);
+        ggml_tensor * y  = ggml_swiglu_split(ctx, g, u);
+        ggml_set_name(y, "y");
+        ggml_tensor * out = y;
+        if (rot) {
+            ggml_tensor * sg  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, N); ggml_set_name(sg, "signs");
+            ggml_tensor * had = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1024, 1024); ggml_set_name(had, "hadamard");
+            ggml_tensor * ms  = ggml_mul(ctx, y, sg);
+            ggml_tensor * rs  = ggml_reshape_2d(ctx, ms, 1024, N*M/1024);
+            out = ggml_mul_mat(ctx, had, rs);
+            ggml_mul_mat_set_hint(out, GGML_HINT_SRC0_IS_HADAMARD);
+            ggml_set_name(out, "rotated");
+        }
+        outs = { out };
+        return out;
+    }
+    void initialize_tensors(ggml_context * ctx) override { arclab_init(ctx); }
+};
+
+// mul_mat -> RESHAPE -> ADD(residual), the XMX mat-mul with the residual add in its epilogue
+struct test_xmx_mm_add : public test_case {
+    const ggml_type type; const int64_t K, N, M; const bool res_first;
+    std::vector<ggml_tensor *> outs;
+    test_xmx_mm_add(ggml_type type, int64_t K, int64_t N, int64_t M, bool res_first)
+        : type(type), K(K), N(N), M(M), res_first(res_first) {}
+    std::string op_desc(ggml_tensor *) override { return "XMX_MM_ADD"; }
+    std::string vars() override { return VARS_TO_STR5(type, K, N, M, res_first); }
+    bool run_whole_graph() override { return true; }
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return outs; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, M); ggml_set_name(x, "x");
+        ggml_tensor * w   = ggml_new_tensor_2d(ctx, type, K, N); ggml_set_name(w, "w");
+        ggml_tensor * res = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N/2, M*2); ggml_set_name(res, "res");
+        ggml_tensor * mm  = ggml_mul_mat(ctx, w, x);
+        ggml_tensor * rs  = ggml_reshape_2d(ctx, mm, N/2, M*2);
+        ggml_tensor * out = res_first ? ggml_add(ctx, res, rs) : ggml_add(ctx, rs, res);
+        ggml_set_name(out, "out");
+        outs = { out };
+        return out;
+    }
+    void initialize_tensors(ggml_context * ctx) override { arclab_init(ctx); }
+};
+
+// MUL(signs) -> RESHAPE -> Hadamard MUL_MAT -> RESHAPE feeding two mat-muls. With two XMX mat-muls of one weight
+// type the sign flip and the FWHT fold into their activation quantizer; with mixed types they must not.
+struct test_xmx_fwht_two : public test_case {
+    const ggml_type type_a, type_b; const int64_t K, N, M;
+    std::vector<ggml_tensor *> outs;
+    test_xmx_fwht_two(ggml_type type_a, ggml_type type_b, int64_t K, int64_t N, int64_t M)
+        : type_a(type_a), type_b(type_b), K(K), N(N), M(M) {}
+    std::string op_desc(ggml_tensor *) override { return "XMX_FWHT_TWO"; }
+    std::string vars() override { return VARS_TO_STR5(type_a, type_b, K, N, M); }
+    bool run_whole_graph() override { return true; }
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return outs; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, M); ggml_set_name(x, "x");
+        ggml_tensor * sg  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, K); ggml_set_name(sg, "signs");
+        ggml_tensor * had = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1024, 1024); ggml_set_name(had, "hadamard");
+        ggml_tensor * wa  = ggml_new_tensor_2d(ctx, type_a, K, N); ggml_set_name(wa, "wa");
+        ggml_tensor * wb  = ggml_new_tensor_2d(ctx, type_b, K, N); ggml_set_name(wb, "wb");
+        ggml_tensor * ms  = ggml_mul(ctx, x, sg);
+        ggml_tensor * rs  = ggml_reshape_2d(ctx, ms, 1024, K*M/1024);
+        ggml_tensor * h   = ggml_mul_mat(ctx, had, rs);
+        ggml_mul_mat_set_hint(h, GGML_HINT_SRC0_IS_HADAMARD);
+        ggml_tensor * hb  = ggml_reshape_2d(ctx, h, K, M);
+        ggml_tensor * a   = ggml_mul_mat(ctx, wa, hb);
+        ggml_tensor * b   = ggml_mul_mat(ctx, wb, hb);
+        ggml_set_name(a, "a");
+        ggml_set_name(b, "b");
+        if (gf) {
+            ggml_build_forward_expand(gf, a);
+            ggml_build_forward_expand(gf, b);
+        }
+        ggml_tensor * out = ggml_concat(ctx, a, b, 0);
+        ggml_set_name(out, "out");
+        outs = { a, b };
+        return out;
+    }
+    void initialize_tensors(ggml_context * ctx) override { arclab_init(ctx); }
+};
+
+// Two XMX mat-muls read one activation, the second through a reshape with half the K: they must not share it.
+struct test_xmx_k_alias : public test_case {
+    const ggml_type type; const int64_t K, N, M;
+    std::vector<ggml_tensor *> outs;
+    test_xmx_k_alias(ggml_type type, int64_t K, int64_t N, int64_t M) : type(type), K(K), N(N), M(M) {}
+    std::string op_desc(ggml_tensor *) override { return "XMX_K_ALIAS"; }
+    std::string vars() override { return VARS_TO_STR4(type, K, N, M); }
+    bool run_whole_graph() override { return true; }
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return outs; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, M); ggml_set_name(x, "x");
+        ggml_tensor * wa = ggml_new_tensor_2d(ctx, type, K, N); ggml_set_name(wa, "wa");
+        ggml_tensor * wb = ggml_new_tensor_2d(ctx, type, K/2, N); ggml_set_name(wb, "wb");
+        ggml_tensor * a  = ggml_mul_mat(ctx, wa, x);
+        ggml_tensor * b  = ggml_mul_mat(ctx, wb, ggml_reshape_2d(ctx, x, K/2, M*2));
+        ggml_set_name(a, "a");
+        ggml_set_name(b, "b");
+        ggml_tensor * out = ggml_concat(ctx, a, b, 1);
+        ggml_set_name(out, "out");
+        outs = { out };
+        return out;
+    }
+    void initialize_tensors(ggml_context * ctx) override { arclab_init(ctx); }
+};
+
+// Two XMX mat-muls with the same weight type and K, the second on an in-place scale of the first one's input.
+// The scale result is a full-size view of that input but holds other values: they must not share it.
+struct test_xmx_inplace_alias : public test_case {
+    const ggml_type type; const int64_t K, N, M;
+    std::vector<ggml_tensor *> outs;
+    test_xmx_inplace_alias(ggml_type type, int64_t K, int64_t N, int64_t M) : type(type), K(K), N(N), M(M) {}
+    std::string op_desc(ggml_tensor *) override { return "XMX_INPLACE_ALIAS"; }
+    std::string vars() override { return VARS_TO_STR4(type, K, N, M); }
+    bool run_whole_graph() override { return true; }
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return outs; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x0 = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, M); ggml_set_name(x0, "x0");
+        ggml_tensor * wa = ggml_new_tensor_2d(ctx, type, K, N); ggml_set_name(wa, "wa");
+        ggml_tensor * wb = ggml_new_tensor_2d(ctx, type, K, N); ggml_set_name(wb, "wb");
+        ggml_tensor * x  = ggml_scale(ctx, x0, 1.0f);
+        ggml_tensor * a  = ggml_mul_mat(ctx, wa, x);
+        ggml_tensor * b  = ggml_mul_mat(ctx, wb, ggml_scale_inplace(ctx, x, -0.5f));
+        ggml_set_name(a, "a");
+        ggml_set_name(b, "b");
+        ggml_tensor * out = ggml_concat(ctx, a, b, 1);
+        ggml_set_name(out, "out");
+        outs = { out };
+        return out;
+    }
+    void initialize_tensors(ggml_context * ctx) override { arclab_init(ctx); }
+};
+
+// A deferred gate holds its activation across `gap` nodes; a second XMX mat-mul on it runs in between.
+// With gap past the share window the second one is not counted at quantize time.
+struct test_xmx_late_user : public test_case {
+    const ggml_type type; const int64_t K, N, M; const int gap;
+    std::vector<ggml_tensor *> outs;
+    test_xmx_late_user(ggml_type type, int64_t K, int64_t N, int64_t M, int gap)
+        : type(type), K(K), N(N), M(M), gap(gap) {}
+    std::string op_desc(ggml_tensor *) override { return "XMX_LATE_USER"; }
+    std::string vars() override { return VARS_TO_STR5(type, K, N, M, gap); }
+    bool run_whole_graph() override { return true; }
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return outs; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, M); ggml_set_name(x, "x");
+        ggml_tensor * wg = ggml_new_tensor_2d(ctx, type, K, N); ggml_set_name(wg, "wg");
+        ggml_tensor * wc = ggml_new_tensor_2d(ctx, type, K, N); ggml_set_name(wc, "wc");
+        ggml_tensor * t  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, M); ggml_set_name(t, "t");
+        ggml_tensor * g  = ggml_mul_mat(ctx, wg, x);
+        for (int i = 0; i < gap; ++i) {
+            t = ggml_scale(ctx, t, 1.0f);
+        }
+        ggml_tensor * c   = ggml_mul_mat(ctx, wc, x);
+        ggml_tensor * u   = ggml_add(ctx, t, c);
+        ggml_tensor * out = ggml_swiglu_split(ctx, g, u);
+        ggml_set_name(out, "out");
+        outs = { out };
+        return out;
+    }
+    void initialize_tensors(ggml_context * ctx) override { arclab_init(ctx); }
+};
+
 ggml_tensor * test_rot_output_view::build_graph(ggml_context * ctx) {
     ggml_tensor * x   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, M); ggml_set_name(x, "x");
     ggml_tensor * sg  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, K); ggml_set_name(sg, "signs");
@@ -12570,6 +12756,21 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (ggml_type t : {GGML_TYPE_PTQ1_0, GGML_TYPE_PQ2_0}) {
         test_cases.emplace_back(new test_rot_output_view(t, 1024, 5120, 64, 1024));
     }
+    // XMX mat-mul fusions (16-wide DPAS devices)
+    for (ggml_type t : {GGML_TYPE_PTQ1_0, GGML_TYPE_PQ2_0}) {
+        for (int64_t M : {7, 64, 512}) {
+            test_cases.emplace_back(new test_xmx_deferred_glu(t, 1024, 2048, M, false));
+            test_cases.emplace_back(new test_xmx_deferred_glu(t, 1024, 2048, M, true));
+            test_cases.emplace_back(new test_xmx_mm_add(t, 1024, 2048, M, false));
+            test_cases.emplace_back(new test_xmx_mm_add(t, 1024, 2048, M, true));
+            test_cases.emplace_back(new test_xmx_fwht_two(t, t, 2048, 1024, M));
+            test_cases.emplace_back(new test_xmx_k_alias(t, 2048, 1024, M));
+            test_cases.emplace_back(new test_xmx_inplace_alias(t, 2048, 1024, M));
+            test_cases.emplace_back(new test_xmx_late_user(t, 1024, 2048, M, 8));
+            test_cases.emplace_back(new test_xmx_late_user(t, 1024, 2048, M, 80));
+        }
+    }
+    test_cases.emplace_back(new test_xmx_fwht_two(GGML_TYPE_PQ2_0, GGML_TYPE_PTQ1_0, 2048, 1024, 64));
     // ARC-LAB fusion tests (arctune): Bonsai 27B shapes and token counts, 3 seeds each
     for (int seed = 0; seed < 3; ++seed) {
         for (int64_t M : {1, 4, 5, 8}) {
