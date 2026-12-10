@@ -5997,17 +5997,18 @@ struct ggml_sycl_xmx_graph_state {
 // consumers sharing a plain activation sit close together (q/k/v, gate/up); later ones quantize again
 static constexpr int GGML_SYCL_XMX_SHARE_WINDOW = 64;
 
+static bool ggml_sycl_is_alias_op(const ggml_tensor * n) {
+    return n->op == GGML_OP_RESHAPE || n->op == GGML_OP_VIEW || n->op == GGML_OP_PERMUTE || n->op == GGML_OP_TRANSPOSE;
+}
+
+// an in-place op result is also a full-size view of its source, but holds other values
 static const ggml_tensor * ggml_sycl_xmx_act_key(const ggml_tensor * b) {
     const ggml_tensor * r = b->view_src;
-    return r && b->data == r->data && ggml_nelements(b) == ggml_nelements(r) ? r : b;
+    return r && ggml_sycl_is_alias_op(b) && b->data == r->data && ggml_nelements(b) == ggml_nelements(r) ? r : b;
 }
 
 static ggml_sycl_xmx_graph_state::act_key_t ggml_sycl_xmx_key(const ggml_tensor * mm) {
     return { ggml_sycl_xmx_act_key(mm->src[1]), mm->src[0]->type, mm->src[0]->ne[0] };
-}
-
-static bool ggml_sycl_is_alias_op(const ggml_tensor * n) {
-    return n->op == GGML_OP_RESHAPE || n->op == GGML_OP_VIEW || n->op == GGML_OP_PERMUTE || n->op == GGML_OP_TRANSPOSE;
 }
 
 // a mat-mul that the graph loop runs on the XMX kernels from a shared quantized activation
@@ -6134,8 +6135,8 @@ static int ggml_sycl_xmx_mul_mat_node(ggml_backend_sycl_context & ctx, ggml_sycl
                           (up == mm && gate == cgraph->nodes[node_idx + 1]);
         if (pair && ggml_get_glu_op(glu) == GGML_GLU_OP_SWIGLU && !ggml_get_op_params_i32(glu, 1) /* swapped */ &&
             ggml_sycl_is_xmx_mul_mat(ctx, gate) && ggml_sycl_is_xmx_mul_mat(ctx, up) &&
-            ggml_sycl_xmx_key(gate) == ggml_sycl_xmx_key(up) && ggml_are_same_shape(gate, up) && ggml_are_same_shape(glu, gate) && glu->type == GGML_TYPE_F32 &&
-            ggml_is_contiguous(glu)) {
+            ggml_sycl_xmx_key(gate) == ggml_sycl_xmx_key(up) && ggml_are_same_shape(gate, up) &&
+            ggml_are_same_shape(glu, gate) && glu->type == GGML_TYPE_F32 && ggml_is_contiguous(glu)) {
             scope_op_debug_print scope_dbg_print(__func__, glu, /*num_src=*/2, " : xmx gate + up + swiglu");
             GGML_ASSERT(ggml_sycl_pq2_xmx_use(ctx, gate->src[0], gate->src[1], gate) &&
                         ggml_sycl_pq2_xmx_use(ctx, up->src[0], up->src[1], up));
