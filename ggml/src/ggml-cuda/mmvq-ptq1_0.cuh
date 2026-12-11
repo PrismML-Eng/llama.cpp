@@ -46,15 +46,6 @@
 #define PTQ1_0_L2_PREFETCH_PCT       50
 #define PTQ1_0_L2_PREFETCH_BYTES_ADA (8u << 20)
 
-// the PT path is CUDA only; HIP keeps the block_q8_1 layout and the old vec_dot
-static constexpr __host__ __device__ bool ptq1_0_pt_enabled() {
-#if defined(GGML_USE_HIP)
-    return false;
-#else
-    return true;
-#endif
-}
-
 // rows of the weight matrix one thread handles per K block: more rows reuse
 // each activation piece more often, fewer rows keep the register count down
 static constexpr __host__ __device__ int ptq1_0_pt_rows_per_block(const int ncols_dst) {
@@ -224,7 +215,11 @@ static __device__ __forceinline__ void ptq1_0_pt_block_dot(
             v                 = w0 & 0x00FF00FF;
             const uint32_t w1 = v * 3;
             v                 = w1 & 0x00FF00FF;
+#if defined(GGML_USE_HIP) && defined(__HIP_DEVICE_COMPILE__)
+            const uint32_t q = __builtin_amdgcn_perm(w1, w0, 0x07050301u);
+#else
             const uint32_t q = __byte_perm(w0, w1, 0x7531);
+#endif
 #pragma unroll
             for (int j = 0; j < ncols; ++j) {
                 sumi[j][i] = ggml_cuda_dp4a_us(q, int4_at(u2[j], 2 + t/2), sumi[j][i]);
@@ -586,7 +581,7 @@ static bool mul_mat_vec_ptq1_0_pt_switch(
         const int ncols_x, const int nrows_x, const int ncols_dst,
         const int stride_row_x, const int stride_col_y, const int stride_col_dst,
         const int nchannels_dst, const int nsamples_dst, cudaStream_t stream) {
-    if (!ptq1_0_pt_enabled() || nchannels_dst != 1 || nsamples_dst != 1 || ncols_x % QK_PTQ1_0 != 0 ||
+    if (nchannels_dst != 1 || nsamples_dst != 1 || ncols_x % QK_PTQ1_0 != 0 ||
         ncols_dst < 1 || ncols_dst > PTQ1_0_PT_MAX_COLS) {
         return false;
     }
