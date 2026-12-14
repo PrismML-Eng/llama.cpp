@@ -161,6 +161,7 @@ extern "C" {
         LLAMA_FTYPE_MOSTLY_PQ2_0     = 141, // except 1d tensors (Prism group-128 Q2_0; matches published PQ2_0 ggufs)
         LLAMA_FTYPE_MOSTLY_PQ2_0_LEGACY = 142, // pre-rename value for the same format, still found in published ggufs
         LLAMA_FTYPE_MOSTLY_PTQ1_0    = 143, // except 1d tensors (Prism group-128 ternary, 1.75 bpw)
+        LLAMA_FTYPE_MOSTLY_PQ1_0     = 144, // except 1d tensors (Prism group-64 binary, 1.25 bpw)
 
         LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
     };
@@ -439,6 +440,13 @@ extern "C" {
         // a source/target/parent context
         // can be utilized in various ways, for example by sharing results or llama_memory between 2 contexts
         struct llama_context * ctx_other;
+
+        // tiered KV cache [EXPERIMENTAL]: keep only the first n_kv_vram_cells cells of each K/V tensor in
+        // device memory and the rest in pinned host memory mapped into the same device range (CUDA VMM), so
+        // the context can be larger than what fits in VRAM. Positions past the line are read over PCIe, only
+        // once a sequence is that deep. Output is identical to an all-device cache. 0 = all in device memory.
+        // Needs flash attention, the same type for K and V, one stream and all offloaded layers on one device.
+        uint32_t n_kv_vram_cells;
     };
 
     struct llama_model_tensor_override {

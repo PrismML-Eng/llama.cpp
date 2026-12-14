@@ -105,6 +105,7 @@
 #include "ggml-sycl/solve_tri.hpp"
 #include "ggml-sycl/gated_delta_net.hpp"
 #include "ggml-sycl/pool.hpp"
+#include "ggml-sycl/xmx-compat.hpp"
 #include "ggml-sycl/cross_entropy_loss.hpp"
 
 #define MEM_SIZE_2M	0x00200000
@@ -134,6 +135,7 @@ int g_ggml_sycl_xmx_glu_max_cols = GGML_SYCL_XMX_GLU_MAX_COLS;
 int g_ggml_sycl_prioritize_dmmv = 0;
 int g_ggml_sycl_xmx_gather_types = GGML_SYCL_XMX_GATHER_TYPES_DEFAULT;
 int g_ggml_sycl_xmx_gather_shapes = GGML_SYCL_XMX_GATHER_SHAPES_DEFAULT;
+int g_ggml_sycl_xmx_emulated_hw = 0;
 int g_ggml_sycl_dynamic_precision = GGML_SYCL_DYNAMIC_PRECISION_DEFAULT;
 int g_ggml_sycl_dynamic_required_precision = GGML_SYCL_DYNAMIC_PRECISION_F32;
 static const char * ggml_sycl_dynamic_precision_names[] = { "F16", "BF16", "TF32", "F32" };
@@ -504,6 +506,13 @@ static void ggml_check_sycl() try {
         g_ggml_sycl_graph_eviction_timeout = ggml_sycl_get_env("GGML_SYCL_GRAPH_EVICTION_TIMEOUT", 10);
         g_ggml_sycl_xmx_gather_types = ggml_sycl_get_env("GGML_SYCL_XMX_GATHER_TYPES", GGML_SYCL_XMX_GATHER_TYPES_DEFAULT);
         g_ggml_sycl_xmx_gather_shapes = ggml_sycl_get_env("GGML_SYCL_XMX_GATHER_SHAPES", GGML_SYCL_XMX_GATHER_SHAPES_DEFAULT);
+        g_ggml_sycl_xmx_emulated_hw = ggml_sycl_get_env("GGML_SYCL_XMX_EMULATED_HW", 0);
+        if (g_ggml_sycl_xmx_emulated_hw != 0 && !ggml_sycl_xmx::emulated) {
+            // the emulated architectures' instructions would run on this device's XMX and compute garbage
+            GGML_LOG_WARN("GGML_SYCL_XMX_EMULATED_HW=%d is ignored: it needs a build with GGML_SYCL_XMX_EMULATION\n",
+                          g_ggml_sycl_xmx_emulated_hw);
+            g_ggml_sycl_xmx_emulated_hw = 0;
+        }
         g_ggml_sycl_dynamic_precision =
             ggml_sycl_get_env_precision("GGML_SYCL_DYNAMIC_PRECISION", GGML_SYCL_DYNAMIC_PRECISION_DEFAULT);
         g_ggml_sycl_dynamic_required_precision =
@@ -552,6 +561,12 @@ static void ggml_check_sycl() try {
         GGML_LOG_INFO("  GGML_SYCL_F16: yes\n");
 #else
         GGML_LOG_INFO("  GGML_SYCL_F16: no\n");
+#endif
+
+#if defined(GGML_SYCL_XMX_EMULATION)
+        GGML_LOG_INFO("  GGML_SYCL_XMX_EMULATION: yes (dpas and joint_matrix in software, slow)\n");
+#else
+        GGML_LOG_INFO("  GGML_SYCL_XMX_EMULATION: no\n");
 #endif
 
 #if defined(GGML_SYCL_FORCE_MMQ)
@@ -622,6 +637,7 @@ static void ggml_check_sycl() try {
         GGML_LOG_INFO("  GGML_SYCL_QUANT_S4_GEMM: %d\n", g_ggml_sycl_quant_s4_gemm);
         GGML_LOG_INFO("  GGML_SYCL_XMX_GATHER_TYPES: %d\n", g_ggml_sycl_xmx_gather_types);
         GGML_LOG_INFO("  GGML_SYCL_XMX_GATHER_SHAPES: %d\n", g_ggml_sycl_xmx_gather_shapes);
+        GGML_LOG_INFO("  GGML_SYCL_XMX_EMULATED_HW: %d\n", g_ggml_sycl_xmx_emulated_hw);
         GGML_LOG_INFO("  GGML_SYCL_DYNAMIC_PRECISION: %s\n",
                       ggml_sycl_dynamic_precision_names[g_ggml_sycl_dynamic_precision]);
         GGML_LOG_INFO("  GGML_SYCL_DYNAMIC_REQUIRED_PRECISION: %s\n",
@@ -1308,6 +1324,9 @@ static const ggml_backend_buffer_i ggml_backend_sycl_buffer_interface = {
     /* .cpy_tensor      = */ ggml_backend_sycl_buffer_cpy_tensor,
     /* .clear           = */ ggml_backend_sycl_buffer_clear,
     /* .reset           = */ ggml_backend_sycl_buffer_reset,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
 };
 
 // sycl buffer type
@@ -1848,6 +1867,9 @@ static struct ggml_backend_buffer_i ggml_backend_sycl_split_buffer_interface = {
     /* .cpy_tensor      = */ NULL,
     /* .clear           = */ ggml_backend_sycl_split_buffer_clear,
     /* .reset           = */ NULL,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
 };
 
 // sycl split buffer type
@@ -7129,7 +7151,8 @@ static bool ggml_sycl_compute_forward(ggml_backend_sycl_context & ctx, struct gg
             ggml_sycl_l2_norm(ctx, dst);
             break;
         case GGML_OP_MUL_MAT:
-            if (dst->src[0]->ne[3] != dst->src[1]->ne[3]) {
+            // Hadamard-hinted ops with src1 broadcast over ne[3] go to ggml_sycl_op_fwht
+            if (dst->src[0]->ne[3] != dst->src[1]->ne[3] && !ggml_sycl_fwht_supported(dst)) {
                 return false;
             }
             /* ggml_sycl_mul_mat_id is dependent on ggml_sycl_mul_mat */
@@ -7496,6 +7519,22 @@ static sycl_host_timing g_ht;
 // the kernel-group count. Printed every 64 such graphs. Timing-only: it slows the draft, never use it for speed runs.
 struct sycl_op_timing {
     bool on = getenv("GGML_SYCL_OP_TIMING") && atoi(getenv("GGML_SYCL_OP_TIMING"));
+    // GGML_SYCL_OP_TIMING=3 times the target's graphs (2000+ nodes) instead, one table per batch width
+    // (the largest weight mat-mul's column count: 1 = decode, 2..8 = verify, 9+ = prompt), mat-muls labelled by weight
+    const char * tag   = "";
+    int          every = 64;
+    static int mode() { const char * e = getenv("GGML_SYCL_OP_TIMING"); return e ? atoi(e) : 0; }
+    static int width(const ggml_cgraph * g) {
+        if (g->n_nodes < 2000) return 0;
+        int w = 0;
+        for (int i = 0; i < g->n_nodes; ++i) {
+            const ggml_tensor * n = g->nodes[i];
+            if (n->op == GGML_OP_MUL_MAT && ggml_get_op_params_i32(n, 1) != GGML_HINT_SRC0_IS_HADAMARD) {
+                w = std::max(w, (int) (n->src[1]->ne[1] * n->src[1]->ne[2]));
+            }
+        }
+        return w;
+    }
     using clk = std::chrono::steady_clock;
     int    graphs = 0;
     long   groups = 0, nodes = 0;
@@ -7527,25 +7566,30 @@ struct sycl_op_timing {
             if (ggml_get_op_params_i32(n, 1) == GGML_HINT_SRC0_IS_HADAMARD) {
                 return "MUL_MAT hadamard";
             }
-            return std::string("MUL_MAT ") + ggml_type_name(n->src[0]->type);
+            std::string w = n->src[0]->name;  // blk.N.ffn_down.weight -> ffn_down
+            if (w.rfind("blk.", 0) == 0) { const size_t d = w.find('.', 4); if (d != std::string::npos) w = w.substr(d + 1); }
+            if (w.size() > 7 && w.compare(w.size() - 7, 7, ".weight") == 0) w = w.substr(0, w.size() - 7);
+            return std::string("MUL_MAT ") + ggml_type_name(n->src[0]->type) + (mode() >= 3 ? " " + w : std::string());
         }
         return ggml_op_desc(n);
     }
     void report() {
-        fprintf(stderr, "op-timing: %d draft-sized graphs, per graph: %.3f ms serialised over %.1f kernel groups (%.0f nodes)\n",
-                graphs, total / graphs, (double) groups / graphs, (double) nodes / graphs);
+        fprintf(stderr, "op-timing%s: %d graphs, per graph: %.3f ms serialised over %.1f kernel groups (%.0f nodes)\n",
+                tag, graphs, total / graphs, (double) groups / graphs, (double) nodes / graphs);
         std::vector<std::pair<double, std::string>> v;
         for (auto & kv : per_op) v.push_back({ kv.second.first, kv.first });
         std::sort(v.rbegin(), v.rend());
-        for (size_t i = 0; i < v.size() && i < 16; ++i) {
+        for (size_t i = 0; i < v.size() && i < 40; ++i) {
             const auto & a = per_op[v[i].second];
-            fprintf(stderr, "op-timing:   %-22s %.3f ms/graph (%.1f groups/graph, %.1f us each)\n", v[i].second.c_str(),
+            fprintf(stderr, "op-timing%s:   %-34s %.3f ms/graph (%.1f groups/graph, %.1f us each)\n", tag, v[i].second.c_str(),
                     a.first / graphs, (double) a.second / graphs, 1000.0 * a.first / std::max(1L, a.second));
         }
         graphs = 0; groups = 0; nodes = 0; total = 0; per_op.clear();
     }
 };
 static sycl_op_timing g_ot;
+static sycl_op_timing g_otw[10];  // [w] w = 1..8 columns, [9] = 9+ (prompt)
+static const char *   g_otw_tag[10] = { "", "[n1]", "[n2]", "[n3]", "[n4]", "[n5]", "[n6]", "[n7]", "[n8]", "[pp]" };
 
 static void ggml_backend_sycl_synchronize(ggml_backend_t backend) try {
     GGML_SYCL_DEBUG("[SYCL] call %s\n", __func__);
@@ -7841,7 +7885,7 @@ static float * ggml_sycl_ptq1_multi_slot(queue_ptr stream) {
     const int                     dev  = ggml_sycl_get_device();
     float *&                      buf  = scratch[dev];
     if (!buf) {
-        buf = (float *) sycl::malloc_device(PTQ1_MULTI_SLOTS * PTQ1_MULTI_SLOT_BYTES, *stream);
+        buf = (float *) ggml_sycl_malloc_device(PTQ1_MULTI_SLOTS * PTQ1_MULTI_SLOT_BYTES, *stream);
         if (!buf) {
             return nullptr;
         }
@@ -8544,7 +8588,20 @@ static void ggml_backend_sycl_graph_compute_impl(ggml_backend_sycl_context * syc
     const bool                       ht_on   = g_ht.on && cgraph->n_nodes > 500;
     sycl_host_timing::clk::time_point ht_prev = sycl_host_timing::clk::now();
     const char *                     ht_op   = nullptr;
-    const bool                       ot_on   = g_ot.on && sycl_op_timing::draft_sized(cgraph);
+    sycl_op_timing *                 otp     = nullptr;
+    if (g_ot.on) {
+        if (sycl_op_timing::mode() >= 3) {
+            const int w = sycl_op_timing::width(cgraph);
+            if (w > 0) {
+                otp        = &g_otw[std::min(w, 9)];
+                otp->tag   = g_otw_tag[std::min(w, 9)];
+                otp->every = w > 8 ? 2 : 16;
+            }
+        } else if (sycl_op_timing::draft_sized(cgraph)) {
+            otp = &g_ot;
+        }
+    }
+    const bool                       ot_on   = otp != nullptr;
     sycl_op_timing::clk::time_point  ot_prev{};
     std::string                      ot_op;
     auto ot_mark = [&](const std::string & next) {  // drain the queue, charge the time since the last mark to the op that ran
@@ -8552,11 +8609,11 @@ static void ggml_backend_sycl_graph_compute_impl(ggml_backend_sycl_context * syc
         const auto now = sycl_op_timing::clk::now();
         if (!ot_op.empty()) {
             const double ms = std::chrono::duration<double, std::milli>(now - ot_prev).count();
-            auto & a = g_ot.per_op[ot_op];
+            auto & a = otp->per_op[ot_op];
             a.first += ms;
             a.second++;
-            g_ot.total += ms;
-            g_ot.groups++;
+            otp->total += ms;
+            otp->groups++;
         }
         ot_prev = now;
         ot_op   = next;
@@ -8566,7 +8623,7 @@ static void ggml_backend_sycl_graph_compute_impl(ggml_backend_sycl_context * syc
     }
     if (ot_on) {
         ot_mark(std::string());  // inputs and earlier work are not charged
-        g_ot.nodes += cgraph->n_nodes;
+        otp->nodes += cgraph->n_nodes;
     }
     for (int i = 0; i < cgraph->n_nodes; i++) {
         ggml_tensor * node = cgraph->nodes[i];
@@ -8791,8 +8848,8 @@ static void ggml_backend_sycl_graph_compute_impl(ggml_backend_sycl_context * syc
     }
     if (ot_on) {
         ot_mark(std::string());
-        if (++g_ot.graphs == 64) {
-            g_ot.report();
+        if (++otp->graphs == otp->every) {
+            otp->report();
         }
     }
 }
@@ -9276,6 +9333,7 @@ static void ggml_backend_sycl_device_get_props(ggml_backend_dev_t dev, ggml_back
         /* .buffer_from_host_ptr  = */ false,
         /* .events                = */ events,
         /* .mmap_support          = */ true,
+        /* .fast_async_host_input = */ false,
     };
 }
 
@@ -9376,7 +9434,8 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
                 struct ggml_tensor * a = op->src[0];
                 struct ggml_tensor * b = op->src[1];
 
-                if (a->ne[3] != b->ne[3]) {
+                // llama_mul_mat_hadamard (quantized KV) gives src1 [n, d/n, heads, n_tokens] vs a 2-D rotation; the FWHT kernel handles it
+                if (a->ne[3] != b->ne[3] && !(op->op == GGML_OP_MUL_MAT && ggml_sycl_fwht_supported(op))) {
                     return false;
                 }
 
@@ -9463,7 +9522,7 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
 
         case GGML_OP_SET_ROWS:
             {
-                if (op->type == GGML_TYPE_TQ2_0 || op->type == GGML_TYPE_TQ1_0) {
+                if (op->type == GGML_TYPE_TQ2_0 || op->type == GGML_TYPE_TQ1_0 || op->type == GGML_TYPE_PQ1_0) {
                     return false;
                 }
                 auto res = (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16 ||
@@ -9497,6 +9556,10 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
             {
                 ggml_type src0_type = op->src[0]->type;
                 ggml_type src1_type = op->src[1]->type;
+
+                if (src0_type == GGML_TYPE_PQ1_0 || src1_type == GGML_TYPE_PQ1_0) {
+                    return false;
+                }
 
                 // Quantizing a float row into PTQ1_0 or PQ2_0 has no kernel: both are
                 // produced offline by the converter, which also applies the Hadamard

@@ -1,4 +1,5 @@
 #include "mmvq.cuh"
+#include "l2-hint.cuh"
 #include "mmvq-ptq1_0.cuh"
 #include "mmvq-pq2_0.cuh"
 #include "quantize.cuh"
@@ -36,12 +37,14 @@ static __device__ __forceinline__ void mmvq_prefetch_l2(const void * p) {
     asm volatile("prefetch.global.L2 [%0];" :: "l"(p));
 }
 #endif
+thread_local ggml_cuda_l2_hint_t g_ggml_cuda_l2_hint;
 
 typedef float (*vec_dot_q_cuda_t)(const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs);
 
 static constexpr __device__ vec_dot_q_cuda_t get_vec_dot_q_cuda(ggml_type type) {
     switch (type) {
         case GGML_TYPE_Q1_0:    return vec_dot_q1_0_q8_1;
+        case GGML_TYPE_PQ1_0:   return vec_dot_pq1_0_q8_1;
         case GGML_TYPE_Q2_0:    return vec_dot_q2_0_q8_1;
         case GGML_TYPE_PQ2_0: return vec_dot_pq2_0_q8_1;
         case GGML_TYPE_PTQ1_0: return vec_dot_ptq1_0_q8_1;
@@ -73,6 +76,7 @@ static constexpr __device__ vec_dot_q_cuda_t get_vec_dot_q_cuda(ggml_type type) 
 static constexpr __host__ __device__ int get_vdr_mmvq(ggml_type type) {
     switch (type) {
         case GGML_TYPE_Q1_0:    return VDR_Q1_0_Q8_1_MMVQ;
+        case GGML_TYPE_PQ1_0:   return VDR_PQ1_0_Q8_1_MMVQ;
         case GGML_TYPE_Q2_0:    return VDR_Q2_0_Q8_1_MMVQ;
         case GGML_TYPE_PQ2_0: return VDR_PQ2_0_Q8_1_MMVQ;
         case GGML_TYPE_PTQ1_0: return VDR_PTQ1_0_Q8_1_MMVQ;
@@ -1799,6 +1803,12 @@ static void mul_mat_vec_q_switch_type(
                  nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
                  nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, y_layout, stream);
             break;
+        case GGML_TYPE_PQ1_0:
+            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_PQ1_0>
+                (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
+                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
+                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, y_layout, stream);
+            break;
         case GGML_TYPE_PQ2_0:
             mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_PQ2_0>
                 (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
@@ -1948,6 +1958,27 @@ static void mul_mat_vec_q_switch_type(
     }
 }
 
+// true when a gate (SwiGLU) fused mat-vec with 2..4 columns runs on the dedicated PTQ1_0 kernel: plain 2D weight and output
+// (the PT launcher takes neither channels nor samples), K a multiple of 128, shared memory (twice the partials with a gate)
+// within the limit. The graph check and the launcher use the same rule.
+bool ggml_cuda_mmvq_ptq1_0_can_fuse_mc(const ggml_tensor * src0, const ggml_tensor * dst) {
+#if defined(GGML_USE_HIP)
+    GGML_UNUSED(src0); GGML_UNUSED(dst);
+    return false;
+#else
+    const int ncols_dst = (int) dst->ne[1];
+    if (src0->type != GGML_TYPE_PTQ1_0 || ncols_dst < 2 || ncols_dst > 4 || src0->ne[2] != 1 || src0->ne[3] != 1 ||
+        dst->ne[2] != 1 || dst->ne[3] != 1 || src0->ne[0] % QK_PTQ1_0 != 0 || !ptq1_0_pt_enabled()) {
+        return false;
+    }
+    const int device = ggml_cuda_get_device();
+    // the launcher picks the rows per work item from the compute capability: use the same rule
+    const int rows_per_item = ptq1_0_pt_rows_per_item_for_cc(ncols_dst, ggml_cuda_info().devices[device].cc, true);
+    const size_t smem = ptq1_0_pt_smem_bytes((int) (src0->ne[0] / QK_PTQ1_0), ncols_dst, (int) src0->ne[1], rows_per_item, true);
+    return smem <= ggml_cuda_info().devices[device].smpb;
+#endif
+}
+
 void ggml_cuda_mul_mat_vec_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
         const ggml_cuda_mm_fusion_args_host * fusion) {
@@ -1979,7 +2010,7 @@ void ggml_cuda_mul_mat_vec_q(
     if (fusion) {
         const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
         GGML_ASSERT( !ids || dst->ne[2] <= get_mmvq_mmid_max_batch(src0->type, cc));
-        GGML_ASSERT(  ids || dst->ne[1] == 1);
+        GGML_ASSERT(  ids || dst->ne[1] == 1 || ggml_cuda_mmvq_ptq1_0_can_fuse_mc(src0, dst));
         // Scale fusion is only allowed for NVFP4 currently as the cost of checking this at run-time in the prologue is
         // non-negligible for some models such as gpt-oss-20b
         GGML_ASSERT((fusion->x_scale == nullptr && fusion->gate_scale == nullptr) || src0->type == GGML_TYPE_NVFP4);

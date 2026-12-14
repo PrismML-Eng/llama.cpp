@@ -11,6 +11,9 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
         case GGML_TYPE_Q1_0:
             mul_mat_q_case<GGML_TYPE_Q1_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
+        case GGML_TYPE_PQ1_0:
+            mul_mat_q_case<GGML_TYPE_PQ1_0, GGML_PREC_Q8>(ctx, args, stream);
+            break;
         case GGML_TYPE_Q2_0:
             mul_mat_q_case<GGML_TYPE_Q2_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
@@ -196,6 +199,16 @@ void ggml_cuda_mul_mat_q(
     GGML_ASSERT(!norm_weight || (!ids && !gate && norm_weight->type == GGML_TYPE_F32 &&
                 ((norm_scale && norm_scale->type == GGML_TYPE_F32) || external_norm_scale)));
 
+    // GGML_CUDA_FWHT_MMQ: src1 already quantized by its rotation (block_q8_1_mmq, D4)
+    if (!external_q8 && !ids && !gate && !norm_weight) {
+        const ggml_cuda_fwht_q8 * pre = ctx.fwht_q8().find(src1);
+        if (pre && pre->layout == GGML_CUDA_Q8_1_MMQ_D4) {
+            GGML_ASSERT(pre->ne0 == src1->ne[0] && pre->ncols == src1->ne[1]);
+            external_q8       = const_cast<void *>(pre->data);
+            quantize_external = false;
+        }
+    }
+
     // Fused gate/up/GLU: src0 is the up weight, dst the GLU output.
     const ggml_tensor * gate_weight = fusion ? fusion->gate : nullptr;
     if (fusion) {
@@ -284,11 +297,15 @@ void ggml_cuda_mul_mat_q(
             src1_scale.alloc(ne13*ne12*ne11);
         }
 
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
         // GGML_CUDA_PQ2_D1: one activation scale per 128 values for PQ2_0 prefill (not bit-exact). Only when this call
         // quantizes y itself; a consumer of a shared external_q8 keeps reading all four scales.
         const bool d1 = src0->type == GGML_TYPE_PQ2_0 && !use_native_fp4 && ne11 >= 128 &&
             GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_HOPPER && (!external_q8 || quantize_external) &&
             ggml_cuda_pq2_d1_enabled(cc);
+#else
+        constexpr bool d1 = false;
+#endif
 
         if (!external_q8 || quantize_external) {
             const int64_t s11 = src1->nb[1] / ts_src1;
@@ -515,6 +532,7 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
             break;
 #endif
         case GGML_TYPE_Q1_0:
+        case GGML_TYPE_PQ1_0:
         case GGML_TYPE_Q2_0:
         case GGML_TYPE_PQ2_0:
         case GGML_TYPE_Q4_0:

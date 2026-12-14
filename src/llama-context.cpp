@@ -196,6 +196,7 @@ llama_context::llama_context(
     const auto & hparams = model.hparams;
 
     cparams.n_seq_max = std::max(1u, params.n_seq_max);
+    cparams.n_kv_vram_cells = params.n_kv_vram_cells;
     if (cparams.n_seq_max > LLAMA_MAX_SEQ) {
         throw std::runtime_error("n_seq_max must be <= " + std::to_string(LLAMA_MAX_SEQ));
     }
@@ -627,6 +628,12 @@ llama_context::llama_context(
 }
 
 llama_context::~llama_context() {
+    for (auto & ev : nextn_ev) {
+        if (ev) {
+            ggml_backend_event_free(ev);
+            ev = nullptr;
+        }
+    }
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
 
@@ -1195,6 +1202,28 @@ float * llama_context::get_embeddings_seq(llama_seq_id seq_id) {
     }
 
     return it->second.data();
+}
+
+static bool llama_mtp_prefill_lean() {
+    static const bool v = [] { const char * e = getenv("LLAMA_MTP_PREFILL_LEAN"); return e && atoi(e) != 0; }();
+    return v;
+}
+
+const float * llama_context::get_embeddings_nextn_gen_data(int64_t gen) {
+    if (gen == nextn_gen) {
+        synchronize();
+        return nextn_cur;
+    }
+    if (gen == nextn_gen - 1 && nextn_prev != nullptr) {
+        const int k = (int) (gen & 1);
+        if (nextn_ev[k] && nextn_ev_set[k]) {
+            ggml_backend_event_synchronize(nextn_ev[k]);
+        } else {
+            synchronize();
+        }
+        return nextn_prev;
+    }
+    return nullptr;
 }
 
 float * llama_context::get_embeddings_nextn() {
@@ -1849,6 +1878,7 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
+
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
     if (mctx && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
@@ -2367,6 +2397,33 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return -2;
     };
 
+    // LLAMA_MTP_PREFILL_LEAN: odd decodes write the unmasked nextn rows into a second buffer, so a reader can still
+    // take the previous decode's rows while this one runs (the MTP head's prompt catch-up, one batch behind)
+    const bool nextn_dbuf = llama_mtp_prefill_lean() && cparams.embeddings_nextn && !cparams.embeddings_nextn_masked &&
+                            embd_nextn.data != nullptr && cparams.ctx_type != LLAMA_CONTEXT_TYPE_MTP;
+    if (nextn_dbuf) {
+        float * main_rows = embd_nextn.data;
+        const size_t bytes = embd_nextn.size * sizeof(float);
+        if (!buf_nextn_alt || ggml_backend_buffer_get_size(buf_nextn_alt.get()) < bytes) {
+            synchronize();
+            buf_nextn_alt.reset(ggml_backend_buft_alloc_buffer(ggml_backend_buffer_get_type(buf_output.get()), bytes));
+            nextn_prev = nullptr;
+            nextn_cur  = nullptr;
+        }
+        float * alt_rows = buf_nextn_alt ? (float *) ggml_backend_buffer_get_base(buf_nextn_alt.get()) : nullptr;
+        // the previous rows survive only if their buffer was not reallocated by output_reserve
+        const bool main_same = nextn_buf_seen == (const void *) buf_output.get();
+        nextn_buf_seen = buf_output.get();
+        nextn_prev = (nextn_cur != nullptr && (nextn_cur == alt_rows || (main_same && nextn_cur == main_rows))) ? nextn_cur : nullptr;
+        nextn_gen++;
+        nextn_cur = (alt_rows && (nextn_gen & 1)) ? alt_rows : main_rows;
+        if (nextn_cur == nextn_prev) {
+            nextn_prev = nullptr; // no alternate buffer: the previous rows are overwritten
+        }
+        embd_nextn.data = nextn_cur;
+        nextn_ev_set[nextn_gen & 1] = false;
+    }
+
     // start a new sampling transaction for this logical batch
     for (const auto & entry : sampling.samplers) {
         llama_sampler_backend_begin(entry.second);
@@ -2588,6 +2645,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
                 GGML_ASSERT((offset + n_rows)*n_embd <= (int64_t) embd_nextn.size);
                 ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn_out, 0, n_rows*n_embd*sizeof(float));
+                nextn_backend = backend_h;
                 extract_all_idxs = extract_all_idxs || !masked;
             }
         }
@@ -2612,6 +2670,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
     } while (mctx->next());
+
+    if (nextn_dbuf && nextn_backend) {
+        const int k = (int) (nextn_gen & 1);
+        if (!nextn_ev[k]) {
+            nextn_ev[k] = ggml_backend_event_new(ggml_backend_get_device(nextn_backend));
+        }
+        if (nextn_ev[k]) {
+            ggml_backend_event_record(nextn_ev[k], nextn_backend);
+            nextn_ev_set[k] = true;
+        }
+    }
 
     // set to total number of outputs in the batch, for use in llama_get_logits_ith
     n_outputs = n_outputs_all;
@@ -3379,13 +3448,31 @@ private:
 class llama_io_write_host : public llama_io_write_i {
 public:
     llama_io_write_host(
-            uint8_t * p, size_t len) : ptr(p), buf_size(len) {}
+            uint8_t * p, size_t len) : ptr(p), base_ptr(p), buf_size(len) {}
 
     ~llama_io_write_host() {
-        // TODO: add backend support to batch tensor_get? or some other way to speed this up
-        for (const auto & winfo : winfos) {
-            ggml_backend_tensor_get(winfo.tensor, winfo.ptr, winfo.offset, winfo.size);
+        if (winfos.empty()) {
+            return;
         }
+
+        std::vector<ggml_tensor *> tensors;
+        std::vector<size_t> offsets;
+        std::vector<size_t> sizes;
+        std::vector<size_t> data_offsets;
+        tensors.reserve(winfos.size());
+        offsets.reserve(winfos.size());
+        sizes.reserve(winfos.size());
+        data_offsets.reserve(winfos.size());
+
+        for (const auto & winfo : winfos) {
+            tensors.push_back(winfo.tensor);
+            offsets.push_back(winfo.offset);
+            sizes.push_back(winfo.size);
+            data_offsets.push_back(winfo.data_offset);
+        }
+
+        std::vector<const ggml_tensor *> const_tensors(tensors.begin(), tensors.end());
+        ggml_backend_tensor_get_n(const_tensors.data(), base_ptr, offsets.data(), sizes.data(), data_offsets.data(), winfos.size());
     }
 
     void write(const void * src, size_t size) override {
@@ -3404,7 +3491,7 @@ public:
         }
 
         // save the write for later during destruction
-        winfos.push_back({tensor, ptr, size, offset});
+        winfos.push_back({tensor, (size_t) (ptr - base_ptr), size, offset});
 
         ptr += size;
         size_written += size;
@@ -3417,12 +3504,13 @@ public:
 
 private:
     uint8_t * ptr;
+    uint8_t * base_ptr;
     size_t buf_size = 0;
     size_t size_written = 0;
 
     struct write_info {
         ggml_tensor * tensor;
-        uint8_t * ptr;
+        size_t data_offset;
         size_t size;
         size_t offset;
     };
@@ -3431,13 +3519,30 @@ private:
 
 class llama_io_read_host : public llama_io_read_i {
 public:
-    llama_io_read_host(const uint8_t * p, size_t len) : ptr(p), buf_size(len) {}
+    llama_io_read_host(const uint8_t * p, size_t len) : ptr(p), base_ptr(p), buf_size(len) {}
 
     ~llama_io_read_host() {
-        // flush the reads
-        for (const auto & rinfo : rinfos) {
-            ggml_backend_tensor_set(rinfo.tensor, rinfo.ptr, rinfo.offset, rinfo.size);
+        if (rinfos.empty()) {
+            return;
         }
+
+        std::vector<ggml_tensor *> tensors;
+        std::vector<size_t> offsets;
+        std::vector<size_t> sizes;
+        std::vector<size_t> data_offsets;
+        tensors.reserve(rinfos.size());
+        offsets.reserve(rinfos.size());
+        sizes.reserve(rinfos.size());
+        data_offsets.reserve(rinfos.size());
+
+        for (const auto & rinfo : rinfos) {
+            tensors.push_back(rinfo.tensor);
+            offsets.push_back(rinfo.offset);
+            sizes.push_back(rinfo.size);
+            data_offsets.push_back(rinfo.data_offset);
+        }
+
+        ggml_backend_tensor_set_n(tensors.data(), base_ptr, offsets.data(), sizes.data(), data_offsets.data(), rinfos.size());
     }
 
     void read(void * dst, size_t size) override {
@@ -3456,7 +3561,7 @@ public:
         }
 
         // save for later during destruction
-        rinfos.push_back({tensor, ptr, size, offset});
+        rinfos.push_back({tensor, (size_t) (ptr - base_ptr), size, offset});
 
         ptr += size;
         size_read += size;
@@ -3473,12 +3578,13 @@ public:
 
 private:
     const uint8_t * ptr;
+    const uint8_t * base_ptr;
     size_t buf_size = 0;
     size_t size_read = 0;
 
     struct read_info {
         ggml_tensor * tensor;
-        const uint8_t * ptr;
+        size_t data_offset;
         size_t size;
         size_t offset;
     };
@@ -3626,9 +3732,9 @@ public:
                 }
             }
 
-            for (size_t i = 0; i < mbuf_cur.org.size(); ++i) {
-                ggml_backend_tensor_copy(mbuf_cur.org[i], mbuf_cur.cpy[i]);
-            }
+            std::vector<const ggml_tensor *> srcs(mbuf_cur.org.begin(), mbuf_cur.org.end());
+            std::vector<ggml_tensor *> dsts(mbuf_cur.cpy.begin(), mbuf_cur.cpy.end());
+            ggml_backend_tensor_copy_n(srcs.data(), dsts.data(), mbuf_cur.org.size());
         }
     }
 
@@ -3725,9 +3831,9 @@ public:
 
                 if (same_chunking) {
                     // same chunking: copy 1:1 by index
-                    for (size_t i = 0; i < mbuf_cur.org.size(); ++i) {
-                        ggml_backend_tensor_copy(mbuf_cur.cpy[i], mbuf.org[i]);
-                    }
+                    std::vector<const ggml_tensor *> srcs(mbuf_cur.cpy.begin(), mbuf_cur.cpy.end());
+                    std::vector<ggml_tensor *> dsts(mbuf.org.begin(), mbuf.org.end());
+                    ggml_backend_tensor_copy_n(srcs.data(), dsts.data(), mbuf_cur.cpy.size());
                     continue;
                 }
             }
@@ -3752,6 +3858,11 @@ public:
             size_t src_base = 0;
             size_t dst_base = 0;
 
+            std::vector<const ggml_tensor *> chunk_srcs;
+            std::vector<ggml_tensor *> chunk_dsts;
+            chunk_srcs.reserve(mbuf_cur.cpy.size() + mbuf.org.size());
+            chunk_dsts.reserve(mbuf_cur.cpy.size() + mbuf.org.size());
+
             while (src_pos < total) {
                 const auto & src_t = mbuf_cur.cpy[src_j];
                 const auto & dst_t = mbuf.org[dst_i];
@@ -3772,7 +3883,8 @@ public:
                 auto * dst_v = ggml_view_1d(ctx_scratch, dst_t, n_el, dst_off);
                 ggml_backend_view_init(dst_v);
 
-                ggml_backend_tensor_copy(src_v, dst_v);
+                chunk_srcs.push_back(src_v);
+                chunk_dsts.push_back(dst_v);
 
                 src_pos += n_copy;
                 dst_pos += n_copy;
@@ -3795,6 +3907,8 @@ public:
             for (size_t i = dst_i; i < mbuf.org.size(); ++i) {
                 GGML_ASSERT(ggml_nbytes(mbuf.org[i]) == 0);
             }
+
+            ggml_backend_tensor_copy_n(chunk_srcs.data(), chunk_dsts.data(), chunk_srcs.size());
 
             ggml_free(ctx_scratch);
         }
@@ -4491,6 +4605,7 @@ llama_context_params llama_context_default_params() {
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
+        /*.n_kv_vram_cells             =*/ 0,
     };
 
     return result;
@@ -4774,6 +4889,14 @@ float * llama_get_embeddings_nextn(llama_context * ctx) {
     ctx->synchronize();
 
     return ctx->get_embeddings_nextn();
+}
+
+int64_t llama_get_embeddings_nextn_gen(llama_context * ctx) {
+    return ctx->get_embeddings_nextn_gen();
+}
+
+const float * llama_get_embeddings_nextn_gen_data(llama_context * ctx, int64_t gen) {
+    return ctx->get_embeddings_nextn_gen_data(gen);
 }
 
 float * llama_get_embeddings_nextn_ith(llama_context * ctx, int32_t i) {

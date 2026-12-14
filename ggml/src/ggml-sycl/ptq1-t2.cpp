@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <vector>
 
@@ -37,23 +38,24 @@ int t2_mode() {
     return mode;
 }
 
-// growing per-process scratch for the int8 activations and their scales (in-order queue: reuse is safe)
+// growing scratch for the int8 activations and their scales, one per device (in-order queue: reuse is safe)
 struct scratch {
     void * p     = nullptr;
     size_t bytes = 0;
 };
 
 void * scratch_get(sycl::queue & q, size_t bytes) {
-    static std::mutex mtx;
-    static scratch    s;
-    std::lock_guard<std::mutex> lock(mtx);
+    static std::mutex             mtx;
+    static std::map<int, scratch> per_dev;
+    std::lock_guard<std::mutex>   lock(mtx);
+    scratch &                     s = per_dev[ggml_sycl_get_device()];
     if (bytes > s.bytes) {
         if (s.p) {
             q.wait();
-            sycl::free(s.p, q);
+            ggml_sycl_free_device(s.p, q);
         }
         s.bytes = bytes + bytes / 4;
-        s.p     = sycl::malloc_device(s.bytes, q);
+        s.p     = ggml_sycl_malloc_device(s.bytes, q);
         if (!s.p) {
             fprintf(stderr, "ptq1-t2: no device memory for %zu bytes of activation scratch\n", s.bytes);
             abort();
@@ -121,7 +123,7 @@ bool ggml_sycl_t2_repack(sycl::queue & q, void * data, int64_t K, int64_t N, boo
     const int64_t nb        = K / QK;
     const int64_t blk_bytes = pq2 ? 34 : BLK_BYTES;  // block_pq2_0: fp16 d, then 32 bytes of 2-bit codes
     const size_t  src_bytes = (size_t) N * nb * blk_bytes;
-    uint8_t *     tmp       = (uint8_t *) sycl::malloc_device(src_bytes, q);
+    uint8_t *     tmp       = (uint8_t *) ggml_sycl_malloc_device(src_bytes, q);
     if (!tmp) {
         fprintf(stderr, "%s: no device memory for a %zu-byte repack buffer\n", __func__, src_bytes);
         abort();
@@ -129,7 +131,7 @@ bool ggml_sycl_t2_repack(sycl::queue & q, void * data, int64_t K, int64_t N, boo
     q.memcpy(tmp, data, src_bytes).wait();
     uint32_t * B   = (uint32_t *) data;
     uint16_t * SB  = (uint16_t *) ((char *) data + (size_t) (K / 16) * N * 4);
-    int *      bad = sycl::malloc_device<int>(1, q);
+    int *      bad = (int *) ggml_sycl_malloc_device(sizeof(int), q);
     q.memset(bad, 0, sizeof(int)).wait();
     q.parallel_for(sycl::range<2>((size_t) (K / 16), (size_t) N), [=](sycl::item<2> it) {
          const int64_t   kp = it[0], n = it[1];
@@ -176,8 +178,8 @@ bool ggml_sycl_t2_repack(sycl::queue & q, void * data, int64_t K, int64_t N, boo
      }).wait();
     int bad_h = 0;
     q.memcpy(&bad_h, bad, sizeof(int)).wait();
-    sycl::free(bad, q);
-    sycl::free(tmp, q);
+    ggml_sycl_free_device(bad, q);
+    ggml_sycl_free_device(tmp, q);
     // ARC-LAB experiment: GGML_SYCL_T2_ZERO_WEIGHTS=1 zeroes every T2 weight after the repack (output is garbage). The Xe2
     // memory compression then makes weight reads almost free, so a profile shows everything else a token costs (2026-10-05).
     static const bool zero_w = getenv("GGML_SYCL_T2_ZERO_WEIGHTS") && atoi(getenv("GGML_SYCL_T2_ZERO_WEIGHTS"));
@@ -248,16 +250,25 @@ void gemv(sycl::queue & q, const int8_t * Aq, const uint16_t * SA, const uint32_
                    Kern{ nullptr, (const signed char *) Aq, SA, B, SB, C, epi, M, N, K });
 }
 
-template <int MT_M, int MT_N, int WG_M, int WG_N>
+template <int MT_M, int MT_N, int WG_M, int WG_N, bool KSPLIT = false>
 void gemm_tile(sycl::queue & q, const int8_t * Aq, const uint16_t * SA, const uint32_t * B, const uint16_t * SB, float * C,
-               int M, int N, int K) {
+               int M, int N, int K, int ks = 1) {
     const size_t    tm = MT_M * WG_M, tn = MT_N * WG_N;
     const Epi       epi{ nullptr, nullptr, 0, 1 };
     const sycl::range<2> local(1, 16 * WG_M * WG_N);
     const sycl::range<2> global((M + tm - 1) / tm, (N + tn - 1) / tn * local[1]);
     q.parallel_for(sycl::nd_range<2>(global, local),
-                   int8dpas::GemmMT<false, 0, MT_M, MT_N, WG_M, WG_N, 0, true>{
-                       nullptr, (const signed char *) Aq, SA, B, SB, C, epi, M, N, K });
+                   int8dpas::GemmMT<false, 0, MT_M, MT_N, WG_M, WG_N, 0, true, KSPLIT>{
+                       nullptr, (const signed char *) Aq, SA, B, SB, C, epi, M, N, K, ks });
+}
+
+// GGML_SYCL_T2_VGEMM_MIN path: a 1..8-row batch on GemmMT (tile {8,64,1,8}: one 8-row block per work-group) that sums
+// K in the slices the GEMV would have used (ks = the GEMV's LS: 4 if N <= 8192 else 2, N = the largest member of the
+// same-input merge it replaces) and adds them in the GEMV's order, so the result is the GEMV's floats bit for bit.
+void vgemm(sycl::queue & q, const int8_t * Aq, const uint16_t * SA, const uint32_t * B, const uint16_t * SB, float * C,
+           int M, int N, int K, int ks) {
+    GGML_SYCL_DEBUG("[SYCL] t2 vgemm M=%d N=%d K=%d ks=%d\n", M, N, K, ks);
+    gemm_tile<8, 64, 1, 8, true>(q, Aq, SA, B, SB, C, M, N, K, ks);
 }
 
 // ARC-LAB lab knob GGML_SYCL_PTQ1_T2_TILE = index into TernSYCL's large-M tile table (mt_m, mt_n, wg_m, wg_n):
@@ -729,6 +740,15 @@ bool ggml_sycl_t2_add_norm_rot(sycl::queue & q, const float * a, const float * b
     return true;
 }
 
+// GGML_SYCL_T2_VGEMM_MIN = k (2..8; 0 = off, the default): batches of k..8 rows (speculative-decoding verify steps) go
+// to GemmMT in the GEMV's K-slice order (vgemm) instead of the GEMV, whose SGM = 4/8 tiles re-load the activations for
+// every 16 columns. Same-input merges keep their single quantization and run one GemmMT per member. On an Xe3 iGPU
+// GemmMT at 16 rows costs about what the GEMV costs at 1 row.
+static bool t2_vgemm(int64_t M) {
+    static const int mn = ggml_sycl_knob("GGML_SYCL_T2_VGEMM_MIN", 0);
+    return mn >= 2 && M >= mn && M <= 8;
+}
+
 void ggml_sycl_t2_mul_mat(sycl::queue & q, const void * w, const float * x, int64_t x_stride, float * dst, int64_t M,
                           int64_t N, int64_t K, const void * x_key) {
     // batches > 8 (n-gram verify, prompts): GemmMT reads each weight once per 64 rows (TernSYCL main: the 2D block I/O
@@ -749,6 +769,10 @@ void ggml_sycl_t2_mul_mat(sycl::queue & q, const void * w, const float * x, int6
     if (!x_key || !ggml_sycl_knob("GGML_SYCL_PTQ1_T2_QCACHE", 1) || !(g_quant_have == want)) {
         quant_a(q, x, x_stride, M, K, Aq, SA, QK);
         g_quant_have = x_key ? want : quant_key{};
+    }
+    if (t2_vgemm(M) && !gemm_off) {
+        vgemm(q, Aq, SA, B, SB, dst, (int) M, (int) N, (int) K, N <= 8192 ? 4 : 2);
+        return;
     }
     t2_dispatch(q, Aq, SA, B, SB, dst, (int) M, (int) N, (int) K, use_gemm);
 }
@@ -781,6 +805,12 @@ bool ggml_sycl_t2_mul_mat_multi(sycl::queue & q, int nm, const void * const * w,
     }
     const int  m_ = (int) M, k_ = (int) K;
     const bool ls4 = nmax <= 8192;
+    if (t2_vgemm(M) && !ggml_sycl_knob("GGML_SYCL_PTQ1_T2_GEMM_OFF", 0)) {  // one GemmMT per member, the merged GEMV's K slices
+        for (int m = 0; m < nm; ++m) {
+            vgemm(q, Aq, SA, B[m], SB[m], C[m], m_, Ni[m], k_, ls4 ? 4 : 2);
+        }
+        return true;
+    }
     if (t2_tuned(q, Aq, SA, nm, B, SB, C, Ni, m_, k_)) {
         return true;
     }
@@ -809,11 +839,11 @@ namespace {
 // decode): the JIT of GemmMT alone took ~35 s at the first prompt otherwise
 void t2_precompile(sycl::queue & q) {
     constexpr int K = 128, N = 32, M = 16;
-    char *     w  = (char *) sycl::malloc_device(ggml_sycl_t2_bytes(K, N), q);
-    float *    x  = sycl::malloc_device<float>(M * K, q);
-    float *    d  = sycl::malloc_device<float>(M * N, q);
-    int8_t *   aq = sycl::malloc_device<int8_t>(M * K, q);
-    uint16_t * sa = sycl::malloc_device<uint16_t>(int8dpas::ldsa(M) * (K / 32) + 64, q);
+    char *     w  = (char *) ggml_sycl_malloc_device(ggml_sycl_t2_bytes(K, N), q);
+    float *    x  = (float *) ggml_sycl_malloc_device(sizeof(float) * M * K, q);
+    float *    d  = (float *) ggml_sycl_malloc_device(sizeof(float) * M * N, q);
+    int8_t *   aq = (int8_t *) ggml_sycl_malloc_device(M * K, q);
+    uint16_t * sa = (uint16_t *) ggml_sycl_malloc_device(sizeof(uint16_t) * (int8dpas::ldsa(M) * (K / 32) + 64), q);
     q.memset(w, 0, ggml_sycl_t2_bytes(K, N));
     q.memset(x, 0, sizeof(float) * M * K);
     const uint32_t * B  = (const uint32_t *) w;
@@ -821,6 +851,9 @@ void t2_precompile(sycl::queue & q) {
     quant_a(q, x, K, M, K, aq, sa, QK);
     for (int m : { 1, 2, 4, 8, M }) {  // the N <= 8192 GEMV tiles + GemmMT (the N > 8192 ones are called below)
         t2_dispatch(q, aq, sa, B, SB, d, m, N, K, m > 8);
+    }
+    if (ggml_sycl_knob("GGML_SYCL_T2_VGEMM_MIN", 0) >= 2) {  // JIT the vgemm kernel now
+        vgemm(q, aq, sa, B, SB, d, 8, N, K, 1);
     }
     gemv<1, 2>(q, aq, sa, B, SB, d, 1, N, K);
     gemv<2, 2>(q, aq, sa, B, SB, d, 2, N, K);
@@ -838,10 +871,10 @@ void t2_precompile(sycl::queue & q) {
         }
     }
     q.wait();
-    sycl::free(w, q);
-    sycl::free(x, q);
-    sycl::free(d, q);
-    sycl::free(aq, q);
-    sycl::free(sa, q);
+    ggml_sycl_free_device(w, q);
+    ggml_sycl_free_device(x, q);
+    ggml_sycl_free_device(d, q);
+    ggml_sycl_free_device(aq, q);
+    ggml_sycl_free_device(sa, q);
 }
 }  // namespace
