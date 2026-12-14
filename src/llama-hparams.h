@@ -74,6 +74,11 @@ struct llama_hparams {
     uint32_t n_layer_nextn = 0;
     uint32_t n_layer_decision = 0; // trailing blocks that form the decision head
 
+    // Looped Qwen3.8 virtual cache layers (allocated in memory_hybrid for passes p >= 1)
+    uint32_t n_layer_loop_extra = 0;
+    uint32_t loop_core_start    = 0;
+    uint32_t loop_core_end      = 0;
+
     // granite-switch: index of the single-head "router" KV layer that encodes
     // per-token adapter selection. -1 when the model has no such layer.
     int32_t  router_layer = -1;
@@ -544,6 +549,15 @@ struct llama_hparams {
 
     // number of effective layers (excludes nextn layers)
     uint32_t n_layer() const;
+
+    // Total cache/state layer slots, including virtual slots (n_layer_loop_extra = (T - 1) * core_len)
+    // allocated above n_layer_all so extra loop passes keep isolated KV and GatedDeltaNet recurrent states
+    // instead of overwriting pass 0. Collapses to n_layer_all / n_layer() when n_layer_loop_extra == 0.
+    uint32_t n_layer_all_cache()  const;
+    uint32_t n_layer_cache_recr() const;
+
+    // map a virtual cache layer index (>= n_layer_all) back to its physical weight layer
+    uint32_t map_cache_layer(uint32_t il) const;
 
     // note that this function uses different SWA parameters from those in the hparams
     // note: inlined on purpose for performance reasons

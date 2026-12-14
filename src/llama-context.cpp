@@ -201,6 +201,8 @@ llama_context::llama_context(
         throw std::runtime_error("n_seq_max must be <= " + std::to_string(LLAMA_MAX_SEQ));
     }
 
+    loop_cd_state.reset(cparams.n_seq_max);
+
     cparams.n_rs_seq = params.n_rs_seq;
     if (cparams.n_rs_seq > 0 && !llm_arch_supports_rs_rollback(model.arch)) {
         LLAMA_LOG_DEBUG("%s: n_rs_seq=%u requested but model does not support recurrent partial rollback; clamping to 0\n",
@@ -3246,6 +3248,8 @@ llm_graph_params llama_context::graph_params(
         /*.dspark_ctx_width   =*/ dspark_ctx.n_embd_cap,
         /*.hdmd        =*/ (hdmd.rot.empty() && hdmd.inv.empty()) ? nullptr : &hdmd,
         /*.mtp_chain_embd =*/ mtp_chain_embd,
+        /*.looped         =*/ model.looped.get(),
+        /*.loop_cd_state  =*/ &loop_cd_state,
         /*.samplers    =*/ sampling.samplers,
         /*.n_outputs   =*/ n_outputs,
         /*.cb          =*/ graph_get_cb(),
