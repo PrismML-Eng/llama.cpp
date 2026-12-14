@@ -168,6 +168,7 @@ jobs:
         uses: ggml-org/ccache-action@v1.2.21
         with:
           key: ubuntu-22-cmake-cuda-${{ matrix.cuda }}
+          max-size: 1G # a CUDA/HIP build overflowed the 500M default and evicted mid-run
           evict-old-files: 1d
 
       - name: Install CUDA toolkit
@@ -295,6 +296,7 @@ jobs:
         uses: ggml-org/ccache-action@v1.2.21
         with:
           key: windows-cuda-${{ matrix.cuda }}-${{ matrix.arch }}
+          max-size: 1G # a CUDA/HIP build overflowed the 500M default and evicted mid-run
           variant: ccache
           evict-old-files: 1d
 
@@ -501,6 +503,7 @@ jobs:
         uses: ggml-org/ccache-action@v1.2.21
         with:
           key: ubuntu-rocm-${{ matrix.ROCM_VERSION }}-${{ matrix.build }}
+          max-size: 1G # a CUDA/HIP build overflowed the 500M default and evicted mid-run
           evict-old-files: 1d
 
       - name: Dependencies
@@ -597,6 +600,7 @@ jobs:
         uses: ggml-org/ccache-action@v1.2.21
         with:
           key: windows-latest-hip-${{ env.HIPSDK_INSTALLER_VERSION }}-${{ matrix.name }}-x64
+          max-size: 1G # a CUDA/HIP build overflowed the 500M default and evicted mid-run
           evict-old-files: 1d
 
       - name: Install ROCm
