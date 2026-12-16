@@ -11,6 +11,8 @@
 // per token by one lane (same expressions), and attention outputs are written per chunk, coalesced.
 
 #include "common.cuh"
+#include "common-fastdiv.cuh"
+#include "common-launch.cuh"
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 

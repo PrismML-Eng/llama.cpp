@@ -25,6 +25,13 @@
 #pragma once
 
 #include "common.cuh"
+#include "common-context.cuh"
+#include "common-fastdiv.cuh"
+#include "common-launch.cuh"
+#include "common-math.cuh"
+#include "quantize-types.cuh"
+#include "common-reduce.cuh"
+#include "mm.cuh"
 #include "l2-hint.cuh"
 #include "unary.cuh"
 #include "vecdotq.cuh"

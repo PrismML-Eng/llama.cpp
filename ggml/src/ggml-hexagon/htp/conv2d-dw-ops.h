@@ -22,6 +22,11 @@ enum htp_conv2d_dw_kernel_type {
     HTP_CONV2D_DW_KERNEL_COUNT,
 };
 
+enum htp_conv2d_dw_flags {
+    HTP_CONV2D_DW_FLAG_CWHN = (1u << 0),
+    HTP_CONV2D_DW_FLAG_F16  = (1u << 1),
+};
+
 // WHCN_5X5_DMA VTCM layout shared by host and NPU: per-thread weight area (2 f16 slots + 25 f32 splats, rounded
 // up) and the source slot tail for the valign over-read past the last row.
 #define HTP_CONV2D_DW5_W_BYTES   (32 * 128)
@@ -29,16 +34,14 @@ enum htp_conv2d_dw_kernel_type {
 
 struct htp_conv2d_dw_kernel_params {
     uint8_t  kernel_type;
+    uint8_t  flags;              // bitmask of enum htp_conv2d_dw_flags
     uint8_t  n_hvx;
-    uint8_t  cwhn;
-    uint8_t  is_f16;
 
     uint32_t total_tasks;
     uint32_t vtcm_size;
     uint32_t w;
     uint32_t h;
     uint32_t c;
-    uint32_t n;
     uint32_t kw;
     uint32_t kh;
     uint32_t ow;

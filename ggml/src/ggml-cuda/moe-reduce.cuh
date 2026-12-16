@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.cuh"
+#include "common-context.cuh"
 
 // maximum n_expert_used handled by the fused MoE weighted reduce
 // (bounded by ggml_can_fuse_subgraph's 32-node limit: the subgraph is 2*n_exp nodes)
