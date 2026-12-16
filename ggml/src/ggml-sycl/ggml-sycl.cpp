@@ -9013,7 +9013,7 @@ static void ggml_backend_sycl_graph_compute_impl(ggml_backend_sycl_context * syc
                 continue;
             }
         }
-        if (node->op == GGML_OP_ADD &&
+        if (node->op == GGML_OP_ADD && ggml_sycl_rms_norm_vector_enabled() &&
             ggml_sycl_can_fuse(cgraph, i, { GGML_OP_ADD, GGML_OP_RMS_NORM, GGML_OP_MUL }, {}) &&
             ggml_sycl_op_add_rms_norm_fused(*sycl_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2])) {
             i += 2;
