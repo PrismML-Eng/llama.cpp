@@ -429,7 +429,10 @@ llama_context::llama_context(
         if (!LLAMA_KV_ROWS_DISABLE) {
             // a unified cache attends to the cells of each sequence only
             // the k-pool (QSA) selection attends through row lists whenever the cache has a single stream
-            cparams.auto_fkvr = cparams.kv_unified || (hparams.indexer_kpool > 0 && cparams.n_seq_max == 1);
+            // prism: row lists for a unified cache change the flash attention reduction order of
+            // existing models, so they stay opt-in (LLAMA_KV_ROWS_UNIFIED=1)
+            const bool unified_rows = cparams.kv_unified && getenv("LLAMA_KV_ROWS_UNIFIED") != nullptr;
+            cparams.auto_fkvr = unified_rows || (hparams.indexer_kpool > 0 && cparams.n_seq_max == 1);
         } else {
             LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
             cparams.auto_fkvr = false;
