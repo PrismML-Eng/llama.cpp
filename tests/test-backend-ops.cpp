@@ -6825,12 +6825,14 @@ struct test_xmx_k_alias : public test_case {
 
 // Two XMX mat-muls with the same weight type and K, the second on an in-place scale of the first one's input.
 // The scale result is a full-size view of that input but holds other values: they must not share it.
+// With reshape, the second one reads a reshape of the scale result, whose view_src is the input itself.
 struct test_xmx_inplace_alias : public test_case {
-    const ggml_type type; const int64_t K, N, M;
+    const ggml_type type; const int64_t K, N, M; const bool reshape;
     std::vector<ggml_tensor *> outs;
-    test_xmx_inplace_alias(ggml_type type, int64_t K, int64_t N, int64_t M) : type(type), K(K), N(N), M(M) {}
+    test_xmx_inplace_alias(ggml_type type, int64_t K, int64_t N, int64_t M, bool reshape)
+        : type(type), K(K), N(N), M(M), reshape(reshape) {}
     std::string op_desc(ggml_tensor *) override { return "XMX_INPLACE_ALIAS"; }
-    std::string vars() override { return VARS_TO_STR4(type, K, N, M); }
+    std::string vars() override { return VARS_TO_STR5(type, K, N, M, reshape); }
     bool run_whole_graph() override { return true; }
     std::vector<ggml_tensor *> fusion_test_nodes() override { return outs; }
     double max_nmse_err() override { return 5e-4; }
@@ -6840,7 +6842,8 @@ struct test_xmx_inplace_alias : public test_case {
         ggml_tensor * wb = ggml_new_tensor_2d(ctx, type, K, N); ggml_set_name(wb, "wb");
         ggml_tensor * x  = ggml_scale(ctx, x0, 1.0f);
         ggml_tensor * a  = ggml_mul_mat(ctx, wa, x);
-        ggml_tensor * b  = ggml_mul_mat(ctx, wb, ggml_scale_inplace(ctx, x, -0.5f));
+        ggml_tensor * xs = ggml_scale_inplace(ctx, x, -0.5f);
+        ggml_tensor * b  = ggml_mul_mat(ctx, wb, reshape ? ggml_reshape_2d(ctx, xs, K, M) : xs);
         ggml_set_name(a, "a");
         ggml_set_name(b, "b");
         ggml_tensor * out = ggml_concat(ctx, a, b, 1);
@@ -12897,7 +12900,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_xmx_mm_add(t, 1024, 2048, M, true));
             test_cases.emplace_back(new test_xmx_fwht_two(t, t, 2048, 1024, M));
             test_cases.emplace_back(new test_xmx_k_alias(t, 2048, 1024, M));
-            test_cases.emplace_back(new test_xmx_inplace_alias(t, 2048, 1024, M));
+            test_cases.emplace_back(new test_xmx_inplace_alias(t, 2048, 1024, M, false));
+            test_cases.emplace_back(new test_xmx_inplace_alias(t, 2048, 1024, M, true));
             test_cases.emplace_back(new test_xmx_late_user(t, 1024, 2048, M, 8));
             test_cases.emplace_back(new test_xmx_late_user(t, 1024, 2048, M, 80));
         }
