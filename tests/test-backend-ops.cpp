@@ -6236,6 +6236,46 @@ struct test_mul_mat_pq2_code3 : public test_mul_mat {
     }
 };
 
+// PQ2_0 with a different scale on every weight row: d = 0.25 * (1 + row), codes cycle -1, 0, +1. Uniform init gives
+// every row a scale close to 1, so a kernel that reads the wrong row's scale stays under the NMSE limit there.
+struct test_mul_mat_pq2_row_scales : public test_mul_mat {
+    test_mul_mat_pq2_row_scales(int64_t m = 16, int64_t n = 9, int64_t k = 1024)
+        : test_mul_mat(GGML_TYPE_PQ2_0, GGML_TYPE_F32, m, n, k, { 1, 1 }, { 1, 1 }) {}
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type != GGML_TYPE_PQ2_0) {
+                init_tensor_uniform(t);
+                continue;
+            }
+            const int64_t        nblocks = ggml_nelements(t) / ggml_blck_size(t->type);
+            const int64_t        per_row = t->ne[0] / ggml_blck_size(t->type);
+            const size_t         blk     = ggml_type_size(t->type);
+            std::vector<uint8_t> raw(nblocks * blk, 0);
+            for (int64_t b = 0; b < nblocks; ++b) {
+                uint8_t *      p = raw.data() + b * blk;
+                const uint16_t d = ggml_fp32_to_fp16(0.25f * (float) (1 + b / per_row));
+                memcpy(p, &d, sizeof(d));
+                for (size_t i = 2; i < blk; ++i) {
+                    for (int j = 0; j < 4; ++j) {
+                        p[i] |= (uint8_t) ((4 * (int) (i - 2) + j + b) % 3) << (2 * j);
+                    }
+                }
+            }
+            ggml_backend_tensor_set(t, raw.data(), 0, raw.size());
+        }
+    }
+
+    std::string vars() override {
+        return test_mul_mat::vars() + ",pq2_row_scales=1";
+    }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return ggml_op_name(GGML_OP_MUL_MAT);
+    }
+};
+
 // sign flip + reshape + FWHT-hint matmul, the fusable Hadamard activation path
 struct test_fwht_signed : public test_case {
     const int64_t blk;
@@ -12811,6 +12851,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     // PQ2_0 code 3 (+2) has no s2 value: the SYCL XMX reorder checks for it once and falls back to the regular path
     test_cases.emplace_back(new test_mul_mat_pq2_code3(32, 16, 1024));
     test_cases.emplace_back(new test_mul_mat_pq2_code3(67, 9, 6144));
+    // PQ2_0 rows with clearly different scales, on the plain-load scale path (16 or fewer rows) past the GEMV cutoff
+    for (int64_t m : { 8, 15, 16 }) {
+        for (int64_t n : { 9, 33 }) {
+            test_cases.emplace_back(new test_mul_mat_pq2_row_scales(m, n, 1024));
+        }
+    }
     // PTQ1_0 1..8-row batches on shapes the SYCL T2 path takes (N % 16 == 0, K % 128 == 0): with GGML_SYCL_PTQ1_T2=all
     // they run on the GEMV, and with GGML_SYCL_T2_VGEMM_MIN=k the k..8-row ones on GemmMT in the GEMV's K-slice order
     // (N <= 8192: 4 slices, N > 8192: 2)

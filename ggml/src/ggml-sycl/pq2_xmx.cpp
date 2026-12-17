@@ -736,8 +736,9 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
                 run_steps([&](int s, ushort2 * sbr) {
                     static_for<(NB + 1) / 2>([&](auto h) {
                         constexpr int J = 2 * decltype(h)::value;
+                        // lane l gets columns n0 + 16 * J + l and + 16, as the 2D load gives them;
                         // padded columns read 0, they only feed outputs the store drops
-                        const int c = n0 + 16 * J;
+                        const int c = n0 + 16 * J + (int) sgp.get_local_linear_id();
                         sbr[h][0] = c      < N ? SB[(size_t) s * NP + c     ] : 0;
                         sbr[h][1] = c + 16 < N ? SB[(size_t) s * NP + c + 16] : 0;
                     });
