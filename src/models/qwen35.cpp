@@ -491,7 +491,7 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
     const int64_t conv_channels    = d_inner + 2 * hparams.ssm_n_group * hparams.ssm_d_state;
 
     // tree check: one pass over a tree of guesses (llama-tree.h); nothing is written back to the recurrent memory
-    const bool tree = llama_tree_on(ubatch);
+    const bool tree = llama_tree_on(this->tree, ubatch);
 
     ggml_tensor * conv_input = tree ? nullptr : build_conv_state(inp, conv_states_all, qkv_mixed, conv_kernel_size, conv_channels, il);
 

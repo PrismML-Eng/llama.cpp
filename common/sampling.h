@@ -99,9 +99,12 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
 // tree check: the draft is a tree of guesses. Node 0 is the last sampled token, node j >= 1 holds draft[j - 1] and hangs
 // under parent[j]; idxs[j] is node j's batch row. Samples at the root, follows the child that holds the sampled token,
 // and repeats until no child matches. Returns the sampled tokens (at least 1); path = the nodes they were sampled at.
+// lenient > 0: when no child matches, the child the target likes best is taken instead if it survived the target's own
+// sampler chain with at least `lenient` times the probability of the most likely token. The output is then no longer an
+// exact sample of the target. Off under a grammar or a forced reasoning end.
 std::vector<llama_token> common_sampler_sample_and_accept_tree(struct common_sampler * gsmpl, struct llama_context * ctx,
         const std::vector<int> & idxs, const llama_tokens & draft, const std::vector<int32_t> & parent, std::vector<int32_t> & path,
-        bool grammar_first = false);
+        float lenient = 0.0f, bool grammar_first = false);
 
 uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl);
 

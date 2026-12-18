@@ -81,8 +81,8 @@ static common_speculative_output_limits server_output_limits(const common_params
 
     auto result = common_speculative_get_output_limits(
             params.n_batch, params.n_parallel,
-            // a tree check has LLAMA_SPEC_TREE rows with the sampled token, each with an output
-            std::max(common_speculative_n_max(&params.speculative), common_speculative_tree_rows() - 1));
+            // a tree check has --spec-draft-tree rows with the sampled token, each with an output
+            std::max(common_speculative_n_max(&params.speculative), params.speculative.draft.tree_rows - 1));
 
     result.total   = std::max<int32_t>(1, result.total);
     result.per_seq = std::max<int32_t>(1, result.per_seq);
@@ -321,7 +321,7 @@ struct server_slot {
     std::vector<std::vector<llama_token_data>> spec_draft_q;
     llama_tokens spec_prompt;
     std::vector<int32_t> spec_i_batch;
-    // tree check (LLAMA_SPEC_TREE): spec_draft is a tree of guesses, this is every row's parent (row 0 = the sampled token);
+    // tree check (--spec-draft-tree): spec_draft is a tree of guesses, this is every row's parent (row 0 = the sampled token);
     // empty = spec_draft is a chain
     std::vector<int32_t> spec_tree_parent;
     common_prompt_checkpoint spec_ckpt;
@@ -3921,8 +3921,8 @@ private:
 
             // tree check: the draft is a tree when the drafter says so (one slot only: the tree is the whole decode)
             slot.spec_tree_parent.clear();
-            if (!draft.empty() && common_speculative_tree_rows() > 0 && params_base.n_parallel == 1 && generating.size() == 1 &&
-                    common_speculative_tree_get(spec.get(), slot.id, slot.spec_tree_parent)) {
+            if (!draft.empty() && common_speculative_tree_get(spec.get(), slot.id, slot.spec_tree_parent)) {
+                GGML_ASSERT(params_base.n_parallel == 1 && generating.size() == 1);
                 slot.spec_tree_parent.resize(draft.size() + 1);   // the draft may have been cut short: breadth-first, still a tree
             } else {
                 slot.spec_tree_parent.clear();
@@ -5022,7 +5022,8 @@ private:
                     slot.spec_tree_parent.clear();
                     std::vector<int32_t> path;
                     int64_t t0 = ggml_time_us();
-                    accepted = common_sampler_sample_and_accept_tree(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft, parent, path);
+                    accepted = common_sampler_sample_and_accept_tree(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft, parent, path,
+                            params_base.speculative.draft.tree_lenient);
                     GGML_ASSERT(accepted.size() == path.size());
                     g_spec_timing.add(spec_timing_t::WALK, t0);
 

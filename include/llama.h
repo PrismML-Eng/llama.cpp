@@ -607,7 +607,11 @@ extern "C" {
     // tree check: verify a tree of guesses in one pass (see src/llama-tree.h). parent[0] = -1, parent[i] < i,
     // breadth-first order (depth never decreases). The next llama_decode must carry exactly these n tokens of one
     // sequence at positions pos0 + depth, all with outputs; it changes no recurrent state. Returns 0 on success.
+    // Returns a negative value when the context cannot (see llama_tree_supported) or the tree is not valid.
     LLAMA_API int32_t llama_set_tree(struct llama_context * ctx, const int32_t * parent, int32_t n);
+    // true when this context can verify a tree: a hybrid (gated delta net) model with its recurrent state on a backend
+    // that has the tree kernels (Metal), one sequence
+    LLAMA_API bool llama_tree_supported(const struct llama_context * ctx);
     // after that decode: keep the accepted path (node indices from the root, n_path >= 1); frees the other tree cells and
     // commits the recurrent + conv state after the path. Returns 0 on success.
     LLAMA_API int32_t llama_tree_commit(struct llama_context * ctx, llama_seq_id seq_id, const int32_t * path, int32_t n_path);

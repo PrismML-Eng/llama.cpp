@@ -7,19 +7,16 @@
 #include <cmath>
 #include <cstdlib>
 
-llama_tree_info & llama_tree_get() { static llama_tree_info t; return t; }
-
-bool llama_tree_lean() {
-    static const bool on = [] { const char * v = getenv("DAILY4B_TREE_LEAN"); return v && atoi(v) == 1; }();
-    return on;
+llama_tree::~llama_tree() {
+    if (galloc) { ggml_gallocr_free(galloc); }
+    if (gc)     { ggml_free(gc); }
 }
 
-bool llama_tree_on(const llama_ubatch & ub) {
-    const auto & t = llama_tree_get();
-    return t.active && (int32_t) ub.n_tokens == t.n && ub.n_seqs == 1;
+bool llama_tree_on(const llama_tree * t, const llama_ubatch & ub) {
+    return t != nullptr && t->active && (int32_t) ub.n_tokens == t->n && ub.n_seqs == 1;
 }
 
-bool llama_tree_build(llama_tree_info & t, const int32_t * parent, int32_t n, int32_t d_conv) {
+bool llama_tree_build(llama_tree & t, const int32_t * parent, int32_t n, int32_t d_conv) {
     if (n < 1 || parent[0] != -1 || d_conv < 1) { return false; }
     t.n = n; t.d_conv = d_conv; t.parent.assign(parent, parent + n); t.depth.assign(n, 0);
     std::vector<int32_t> nch(n, 0);
@@ -42,10 +39,7 @@ bool llama_tree_build(llama_tree_info & t, const int32_t * parent, int32_t n, in
     }
     int32_t d_real = 0;
     for (int32_t i = 0; i < n; ++i) { d_real = std::max(d_real, t.depth[i] + 1); }
-    // the walk keeps at most 16 levels of saved states. Dmax is fixed so that the shape of the graph (and of the commit) does
-    // not depend on how deep this tree is: a deeper or shallower tree reuses the same graphs
-    t.Dmax = 16;
-    if (d_real > t.Dmax) { return false; }
+    if (d_real > LLAMA_TREE_MAX_LEVELS) { return false; }   // the walk keeps this many saved states
     t.trav.assign((size_t) 3 * n, -1);
     for (int32_t j = 0; j < n; ++j) {
         const int32_t u = ord[j];
@@ -66,7 +60,7 @@ bool llama_tree_build(llama_tree_info & t, const int32_t * parent, int32_t n, in
     return true;
 }
 
-void llama_tree_patch_mask(ggml_tensor * mask, const llama_tree_info & t) {
+void llama_tree_patch_mask(ggml_tensor * mask, const llama_tree & t) {
     const int64_t n_kv = mask->ne[0];
     std::vector<char> anc(t.n);
     for (int32_t i = 0; i < t.n; ++i) {

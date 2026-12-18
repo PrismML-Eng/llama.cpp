@@ -276,13 +276,6 @@ using common_speculative_draft_params_vec = std::vector<common_speculative_draft
 //
 // each implementation has a unique type and a state that is implementation-specific
 // in a subclass of common_speculative_impl
-// tree check (LLAMA_SPEC_TREE=<rows>, e.g. 16): a check is a tree of the drafter's top guesses, this many rows with the
-// last sampled token; 0 = off (a chain)
-int32_t common_speculative_tree_rows() {
-    static const int32_t n = [] { const char * v = getenv("LLAMA_SPEC_TREE"); return v ? std::max(0, std::min(64, atoi(v))) : 0; }();
-    return n > 1 ? n : 0;
-}
-
 struct common_speculative_impl {
     const common_speculative_type type;
 
@@ -2005,6 +1998,19 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
         }
         this->n_max = this->params.n_max;
 
+        // tree check: one sequence, and a target whose backend has the tree kernels
+        if (this->params.tree_rows > 0) {
+            if (n_seq != 1 || is_dspark) {
+                LOG_WRN("%s: --spec-draft-tree needs a single slot and a DFlash drafter - drafting a chain\n", __func__);
+            } else if (!llama_tree_supported(this->params.ctx_tgt)) {
+                LOG_WRN("%s: --spec-draft-tree: the target cannot verify a tree (it needs a hybrid model with its recurrent "
+                        "state on the Metal backend) - drafting a chain\n", __func__);
+            } else {
+                tree_rows = this->params.tree_rows;
+                LOG_INF("%s: - tree check: %d rows, lenient %.2f\n", __func__, tree_rows, (double) this->params.tree_lenient);
+            }
+        }
+
         batch        = common_batch(ctx_dft);
         batch_inject = common_batch(ctx_dft);
 
@@ -2065,6 +2071,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     //
 
     std::vector<std::vector<int32_t>> tree_parent_v;   // per seq: every row's parent (row 0 = the last sampled token); empty = chain
+    int32_t tree_rows = 0;   // rows of a tree check with the last sampled token; 0 = the draft is a chain
 
     // breadth-first list of (token, parent) from a best-first walk; shared tail of the two tree builders
     void tree_finish(llama_seq_id seq_id, const std::vector<llama_token> & tok, const std::vector<int32_t> & par,
@@ -2084,7 +2091,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     // the tree: up to rows - 1 guesses, the prefixes of the block with the highest summed log-prob (best-first: pop a prefix,
     // push its first child and its next sibling). The positions are independent: each has the drafter's top 10.
     void tree_draft(llama_seq_id seq_id, common_sampler * smpl, int32_t beg, int32_t n_block_tokens, llama_tokens & result) {
-        const int32_t K = 10, D = n_block_tokens - 1, N = common_speculative_tree_rows() - 1;
+        const int32_t K = 10, D = n_block_tokens - 1, N = tree_rows - 1;
         tree_parent_v[seq_id].clear();
         result.clear();
         if (D < 1) { return; }
@@ -2124,7 +2131,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     // score table (row p = the scores of the k candidates after candidate p of the previous position; the first position
     // uses row 0, like the chain draft). Best-first over the conditional log-softmax.
     void tree_draft_dflash2(llama_seq_id seq_id, const float * lattice, int32_t beg, int32_t n_block_tokens, llama_tokens & result) {
-        const int32_t TK = selector_top_k, D = n_block_tokens - 1, N = common_speculative_tree_rows() - 1;
+        const int32_t TK = selector_top_k, D = n_block_tokens - 1, N = tree_rows - 1;
         tree_parent_v[seq_id].clear();
         result.clear();
         if (D < 1 || TK < 1) { return; }
@@ -2430,7 +2437,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
             tree_parent_v[seq_id].clear();
 
             // tree check: the guesses are a tree (see common_speculative_tree_get)
-            const bool tree = common_speculative_tree_rows() > 0 && !is_lilicorr && !is_dspark && selector_beam_width <= 1 &&
+            const bool tree = tree_rows > 0 && !is_lilicorr && !is_dspark && selector_beam_width <= 1 &&
                               !(is_dflash2 && params.probabilistic && dp.result_q);
             if (tree) {
                 if (is_dflash2) {

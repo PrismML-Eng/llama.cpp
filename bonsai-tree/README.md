@@ -68,11 +68,12 @@ The response's `timings.predicted_per_second` is the writing speed. Bonsai think
 Other settings of `serve.sh`: `PORT` (8080), `CTX` (131072), `CACHE` (`q8_0`, or `f16` for a
 full-precision KV cache), `TREE_ROWS` (16), `BONSAI_MODELS`. Extra arguments go to `llama-server`.
 
-Under the scripts, the tree check is three things: the helper passed with
-`-md ... --spec-type draft-dflash --spec-draft-n-max 15`, the environment variable
-`LLAMA_SPEC_TREE=16`, and a single slot (`-np 1`; with more slots the server falls back to a chain).
-`LLAMA_SPEC_TREE_LENIENT=0.2` turns on lenient acceptance. `LLAMA_SPEC_TIMING=1` logs the
-milliseconds each step of a check takes.
+Under the scripts, the tree check is the helper passed with
+`-md ... --spec-type draft-dflash --spec-draft-n-max 15`, the flag `--spec-draft-tree 16`, and a single
+slot (`-np 1`). `--spec-draft-tree-lenient 0.2` turns on lenient acceptance. If the target cannot
+verify a tree (more than one slot, not Metal, not a hybrid model) the server logs a warning and
+drafts a plain chain instead. `LLAMA_SPEC_TIMING=1` in the environment logs the milliseconds each
+step of a check takes.
 
 ## Benchmark
 
@@ -133,7 +134,7 @@ Read them with these in mind:
 
 ## Limits
 
-- One slot only, one tree-checking context per process.
+- One slot only.
 - Metal only: the tree kernels (`kernel_gated_delta_net_tree_*`, `kernel_ssm_conv_tree_*`) have no
   CPU, CUDA or Vulkan versions.
 - The target must be a hybrid (gated delta net) model in the `PQ2_0` packing with a 4-step conv, and

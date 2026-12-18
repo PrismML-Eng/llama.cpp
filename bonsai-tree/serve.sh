@@ -18,14 +18,13 @@ HELPER=$MODELS/Bonsai25-DFlash2-b16-r16-Q4_K_M.gguf
 [ -x "$SERVER" ] || { echo "serve: no $SERVER - run bonsai-tree/setup.sh" >&2; exit 1; }
 [ -f "$TARGET" ] || { echo "serve: no $TARGET - run bonsai-tree/setup.sh" >&2; exit 1; }
 
-unset LLAMA_SPEC_TREE LLAMA_SPEC_TREE_LENIENT
 case $MODE in
     plain) ;;
     exact|lenient)
         [ -f "$HELPER" ] || { echo "serve: no $HELPER - run bonsai-tree/setup.sh" >&2; exit 1; }
-        export LLAMA_SPEC_TREE=${TREE_ROWS:-16}
-        [ "$MODE" = lenient ] && export LLAMA_SPEC_TREE_LENIENT=${LENIENT:-0.2}
-        set -- -md "$HELPER" -ngld 99 --spec-type draft-dflash --spec-draft-n-max 15 "$@" ;;
+        set -- -md "$HELPER" -ngld 99 --spec-type draft-dflash --spec-draft-n-max 15 \
+            --spec-draft-tree "${TREE_ROWS:-16}" "$@"
+        if [ "$MODE" = lenient ]; then set -- --spec-draft-tree-lenient "${LENIENT:-0.2}" "$@"; fi ;;
     *) echo "serve: MODE must be lenient, exact or plain" >&2; exit 1 ;;
 esac
 

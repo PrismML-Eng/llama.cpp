@@ -707,12 +707,10 @@ static void tree_keep_alive(ggml_tensor * x) {
 // the short conv on each node's own window of time steps, SiLU included: [C, n, 1]
 ggml_tensor * llm_build_delta_net_base::build_tree_conv(llm_graph_input_rs * inp, ggml_tensor * conv_states_all, ggml_tensor * qkv_mixed,
         int64_t conv_kernel_size, int64_t conv_channels, ggml_tensor * conv_kernel, int il) {
-    auto & t = llama_tree_get();
+    auto & t = *tree;
     auto * it = build_inp_tree();
     const int64_t n = t.n;
     GGML_ASSERT(conv_kernel_size == 4 && inp->mctx->get_n_rs() == 1 && "tree check: conv of 4 steps, one sequence");
-    t.conv_ch = conv_channels;
-
     ggml_tensor * x2 = ggml_cont(ctx0, ggml_reshape_2d(ctx0, qkv_mixed, conv_channels, n));   // [C, n]: one row of channels per node
     tree_keep_alive(x2);
     if ((size_t) il < t.rf_cx.size()) { t.rf_cx[il] = x2; }
@@ -732,12 +730,12 @@ ggml_tensor * llm_build_delta_net_base::build_tree_conv(llm_graph_input_rs * inp
 // the gated delta net once over the whole tree: every node from its parent's state, i.e. as if its path were decoded alone
 ggml_tensor * llm_build_delta_net_base::build_tree_gdn(llm_graph_input_rs * inp, ggml_tensor * ssm_states_all, ggml_tensor * q, ggml_tensor * k,
         ggml_tensor * v, ggml_tensor * g, ggml_tensor * b, int il) {
-    auto & t = llama_tree_get();
+    auto & t = *tree;
     auto * it = build_inp_tree();
     const int64_t n = t.n;
-    const int64_t Hq = q->ne[1], Sv = v->ne[0], Hv = v->ne[1], G0 = g->ne[0];
+    const int64_t Sv = v->ne[0], Hv = v->ne[1], G0 = g->ne[0];
     GGML_ASSERT(G0 == 1 && "tree check: scalar gates only");
-    t.q_heads = Hq; t.g_ne0 = G0;
+    t.g_ne0 = G0;
 
     for (ggml_tensor * x : { q, k, v, g, b }) { tree_keep_alive(x); }
     if ((size_t) il < t.rf_q.size()) { t.rf_q[il] = q; t.rf_k[il] = k; t.rf_v[il] = v; t.rf_g[il] = g; t.rf_b[il] = b; }
