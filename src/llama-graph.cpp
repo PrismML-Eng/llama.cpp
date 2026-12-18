@@ -1287,6 +1287,11 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
     }
 
     inp_rs->set_input_rs(mctx->get_recr(), ubatch);
+
+    if (llama_tree_on(*ubatch)) {   // tree check: the state row the pass reads; the commit starts from it too
+        GGML_ASSERT(inp_rs->s_copy && ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
+        llama_tree_get().s0_row = ((const int32_t *) inp_rs->s_copy->data)[0];
+    }
 }
 
 bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {

@@ -785,6 +785,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_fold4(g
     return res;
 }
 
+// tree check: the conv over each node's window, or (commit) the conv state after the accepted path
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_tree(ggml_metal_library_t lib, bool commit) {
+    const char * name = commit ? "kernel_ssm_conv_tree_commit_f32" : "kernel_ssm_conv_tree_f32";
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_rows(ggml_metal_library_t lib, int32_t nc, bool use_silu) {
     const char * base = "kernel_ssm_conv_f32_f32_4_rows";
     char name[256];
@@ -1010,13 +1020,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net_
 
     const int nsg = ne20/32;
 
-    GGML_ASSERT(op->src[9]->type == GGML_TYPE_I32);
-    GGML_ASSERT(op->src[5]->type == GGML_TYPE_F32);
+    // src[5] = the state cache (rows of S_v*S_v*H), src[8] = I32 rows (read, written), src[9] = the walk
+    GGML_ASSERT(op->src[9]->type == GGML_TYPE_I32 && op->src[8] != nullptr && op->src[8]->type == GGML_TYPE_I32);
+    GGML_ASSERT(op->src[5]->type == GGML_TYPE_F32 && op->src[5]->ne[0] == (int64_t) ne20 * ne20 * ne21);
     GGML_ASSERT(op->src[3]->ne[0] == 1 && op->src[2]->ne[3] == 1);
     GGML_ASSERT(K == 1 || K == -1);
-    GGML_ASSERT(op->src[6] == nullptr && op->src[7] == nullptr && op->src[8] == nullptr);
+    GGML_ASSERT(op->src[6] == nullptr && op->src[7] == nullptr);
     GGML_ASSERT(ggml_get_op_params_i32(op, 1) == 0);
-    GGML_ASSERT(op->ne[0] == ne20 * ne21);
+    GGML_ASSERT(K == 1 || op->ne[0] == ne20 * ne21);
     GGML_ASSERT(ne20 % 32 == 0 && nsg <= 4);
 
     snprintf(base, 256, "kernel_gated_delta_net_tree_%s_%d", ggml_type_name(op->src[0]->type), nsg);

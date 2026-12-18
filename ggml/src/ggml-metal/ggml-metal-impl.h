@@ -981,6 +981,14 @@ typedef struct {
     uint64_t nb2;
 } ggml_metal_kargs_ssm_conv;
 
+// tree check (llama-tree.h): the short conv over each node's own window, and the conv state after the accepted path
+typedef struct {
+    int32_t  n_ch;       // channels
+    int32_t  n_node;     // nodes (0 for the commit)
+    uint64_t nb11;       // bytes per channel of the conv kernel
+    uint64_t row_bytes;  // bytes per row of the conv state cache
+} ggml_metal_kargs_ssm_conv_tree;
+
 typedef struct {
     int32_t  nr;    // channels
     uint64_t nbs0;  // state: time stride

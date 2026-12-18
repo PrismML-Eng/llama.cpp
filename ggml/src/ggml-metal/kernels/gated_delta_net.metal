@@ -225,7 +225,10 @@ template [[host_name("kernel_gated_delta_net_f32_4")]] kernel kernel_gated_delta
 //   trav[j]        the node to compute (-1: stop)
 //   trav[n + j]    level to restore the state from before the node (-1: its parent was computed just before)
 //   trav[2n + j]   level to save the state at after the node (-1: none)
-// K == 1 writes the state after the last visited node behind the attention scores (the commit); K < 0 writes no state.
+// The starting state is read straight from the state cache, row rows[0].
+// K < 0 (the check): writes every node's attention output and no state.
+// K == 1 (the commit): writes no attention output, and the state after the last visited node to cache row rows[1], which
+// may be the row it read (a thread reads its part of the state before it writes it).
 // Same threads, same arithmetic in the same order as the chain kernel above with activated scalar gates.
 #define GDN_TREE_MAX_LEVELS 16
 
@@ -237,9 +240,10 @@ kernel void kernel_gated_delta_net_tree_impl(
         device const char * v,
         device const char * g,
         device const char * b,
-        device const char * s,
+        device       char * s,
         device       char * dst,
         device const int  * trav,
+        device const int  * rows,
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
         uint3   ntg[[threads_per_threadgroup]])  {
@@ -260,7 +264,10 @@ kernel void kernel_gated_delta_net_tree_impl(
 
     const float scale = 1.0f / sqrt((float)S_v);
 
-    device const float * s_ptr = (device const float *) (s) + i21*S_v*S_v + i20*S_v;
+    const uint64_t state_row = (uint64_t) args.ne21*S_v*S_v;
+    const uint     state_off = i21*S_v*S_v + i20*S_v;
+
+    device const float * s_ptr = (device const float *) (s) + (uint64_t) rows[0]*state_row + state_off;
 
     float ls[SEG];
     float stk[GDN_TREE_MAX_LEVELS][SEG];
@@ -325,12 +332,14 @@ kernel void kernel_gated_delta_net_tree_impl(
             y += ls[jj]*q_ptr[is];
         }
 
-        for (short offset = 1; offset < LANES_PER_ROW; offset <<= 1) {
-            y += simd_shuffle_xor(y, offset);
-        }
+        if (K < 0) {
+            for (short offset = 1; offset < LANES_PER_ROW; offset <<= 1) {
+                y += simd_shuffle_xor(y, offset);
+            }
 
-        if (lane == 0) {
-            dst_attn[t*args.ne21*S_v] = y*scale;
+            if (lane == 0) {
+                dst_attn[t*args.ne21*S_v] = y*scale;
+            }
         }
 
         if (sl >= 0) {
@@ -341,8 +350,7 @@ kernel void kernel_gated_delta_net_tree_impl(
     }
 
     if (K == 1) {
-        const uint attn_size = args.ne22 * args.ne21 * S_v;
-        device float * dst_state = (device float *) (dst) + attn_size + i21*S_v*S_v + i20*S_v;
+        device float * dst_state = (device float *) (s) + (uint64_t) rows[1]*state_row + state_off;
         FOR_UNROLL (short j = 0; j < SEG; j++) {
             const short is = lane*SEG + j;
             dst_state[is] = ls[j];

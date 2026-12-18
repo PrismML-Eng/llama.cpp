@@ -534,3 +534,68 @@ kernel void kernel_ssm_conv_fold4(
     state_out[3*tid + 1] = win.z;
     state_out[3*tid + 2] = win.w;
 }
+
+// tree check (llama-tree.h). The conv input of a node is its own window of 4 time steps: the node, its parent, ... and,
+// above the root, the committed conv state. win[4*i + k] names step k (oldest first) of node i: w < 3 is step w of the
+// conv state (cache row rows[0], channel c at c*3 + w), w >= 3 is node w - 3 (x, one row of channels per node).
+// Same arithmetic as kernel_ssm_conv_f32_f32_4 with nc = 4 and the SiLU folded in: sum = dot(steps, kernel), sum/(1 + exp(-sum)).
+kernel void kernel_ssm_conv_tree_f32(
+        constant ggml_metal_kargs_ssm_conv_tree & args,
+        device const float * x,
+        device const  char * kern,
+        device const   int * win,
+        device const  char * cs,
+        device const   int * rows,
+        device       float * dst,
+        uint3 tgpig[[threadgroup_position_in_grid]],
+        uint3 tpitg[[thread_position_in_threadgroup]],
+        uint3   ntg[[threads_per_threadgroup]]) {
+    const int ir = tgpig.x*ntg.x + tpitg.x;
+    if (ir >= args.n_ch) {
+        return;
+    }
+    const int i = tgpig.y;
+
+    device const float * st = (device const float *) (cs + (uint64_t) rows[0]*args.row_bytes) + ir*3;
+    device const float4 * c = (device const float4 *) (kern + ir*args.nb11);
+
+    float4 s;
+    FOR_UNROLL (short k = 0; k < 4; ++k) {
+        const int w = win[4*i + k];
+        s[k] = w < 3 ? st[w] : x[(w - 3)*args.n_ch + ir];
+    }
+
+    float sumf = 0.0f;
+    sumf += dot(s, c[0]);
+
+    dst[i*args.n_ch + ir] = sumf/(1.0f + exp(-sumf));
+}
+
+// the conv state after the accepted path: step k of the new state is cidx[k], named like win above. Reads cache row
+// rows[0], writes cache row rows[1] (they may be the same row: a channel is read whole before it is written).
+kernel void kernel_ssm_conv_tree_commit_f32(
+        constant ggml_metal_kargs_ssm_conv_tree & args,
+        device const float * x,
+        device const   int * cidx,
+        device        char * cs,
+        device const   int * rows,
+        uint3 tgpig[[threadgroup_position_in_grid]],
+        uint3 tpitg[[thread_position_in_threadgroup]],
+        uint3   ntg[[threads_per_threadgroup]]) {
+    const int ir = tgpig.x*ntg.x + tpitg.x;
+    if (ir >= args.n_ch) {
+        return;
+    }
+
+    device const float * st = (device const float *) (cs + (uint64_t) rows[0]*args.row_bytes) + ir*3;
+    device       float * ds = (device       float *) (cs + (uint64_t) rows[1]*args.row_bytes) + ir*3;
+
+    float v[3];
+    FOR_UNROLL (short k = 0; k < 3; ++k) {
+        const int w = cidx[k];
+        v[k] = w < 3 ? st[w] : x[(w - 3)*args.n_ch + ir];
+    }
+    FOR_UNROLL (short k = 0; k < 3; ++k) {
+        ds[k] = v[k];
+    }
+}
