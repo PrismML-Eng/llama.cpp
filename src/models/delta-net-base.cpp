@@ -1,4 +1,5 @@
 #include "models.h"
+#include "llama-tree.h"
 
 #include "llama-impl.h"
 #include "llama-memory-recurrent.h"
@@ -682,4 +683,65 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
     ggml_build_forward_expand(gf, ggml_cpy(ctx0, src, dst));
 
     return output;
+}
+
+// tree check: see llama-tree.h
+ggml_tensor * llm_build_delta_net_base::build_tree_conv(llm_graph_input_rs * inp, ggml_tensor * conv_states_all, ggml_tensor * qkv_mixed,
+        int64_t conv_kernel_size, int64_t conv_channels, ggml_tensor * conv_kernel, int il) {
+    auto & t = llama_tree_get();
+    auto * it = build_inp_tree();
+    const int64_t n = t.n, dc = conv_kernel_size;
+    t.conv_ch = conv_channels;
+    ggml_tensor * cs = build_rs(inp, conv_states_all, hparams.n_embd_r(), 1);       // committed conv state [(dc-1)*C, 1]
+    cs = ggml_reshape_2d(ctx0, cs, dc - 1, conv_channels);                           // [dc-1, C], oldest first
+    ggml_tensor * x2 = ggml_reshape_2d(ctx0, qkv_mixed, conv_channels, n);          // [C, n]
+    ggml_tensor * src = ggml_concat(ctx0, cs, ggml_transpose(ctx0, x2), 0);        // [dc-1+n, C]
+    src = ggml_cont(ctx0, ggml_transpose(ctx0, src));                                // [C, dc-1+n]: one row per time step
+    if (llama_tree_lean()) {   // tree_lean: the commit reads these rows in place
+        ggml_set_output(src);
+        if ((size_t) il < t.rf_cx.size()) { t.rf_cx[il] = src; }
+    } else if (t.st_cx[il]) {   // kept for the commit: the conv state after any path is a choice of these rows
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0, src, ggml_view_2d(ctx0, t.st_cx[il], conv_channels, dc - 1 + n, t.st_cx[il]->nb[1], 0)));
+    }
+    ggml_tensor * w = ggml_get_rows(ctx0, src, it->win);                             // [C, n*dc]: every node's window, oldest first
+    w = ggml_reshape_3d(ctx0, w, conv_channels, dc, n);
+    w = ggml_cont(ctx0, ggml_permute(ctx0, w, 1, 0, 2, 3));                          // [dc, C, n]
+    ggml_tensor * y = ggml_ssm_conv(ctx0, w, conv_kernel);                           // [C, 1, n]: same sums, same order as a chain
+    cb(y, "tree_conv", il);
+    return ggml_reshape_3d(ctx0, y, conv_channels, n, 1);
+}
+
+ggml_tensor * llm_build_delta_net_base::build_tree_gdn(llm_graph_input_rs * inp, ggml_tensor * ssm_states_all, ggml_tensor * q, ggml_tensor * k,
+        ggml_tensor * v, ggml_tensor * g, ggml_tensor * b, int il) {
+    auto & t = llama_tree_get();
+    auto * it = build_inp_tree();
+    const int64_t n = t.n;
+    const int64_t Sk = q->ne[0], Hq = q->ne[1], Sv = v->ne[0], Hv = v->ne[1], G0 = g->ne[0];
+    GGML_ASSERT(G0 == 1 && "tree check: scalar gates only");
+    t.q_heads = Hq; t.g_ne0 = G0;
+    // each node's inputs, kept for the commit (one row per node: a token's heads sit next to each other)
+    ggml_tensor * q2 = ggml_view_2d(ctx0, q, Sk * Hq, n, q->nb[2], 0);
+    ggml_tensor * k2 = ggml_view_2d(ctx0, k, Sk * Hq, n, k->nb[2], 0);
+    ggml_tensor * v2 = ggml_view_2d(ctx0, v, Sv * Hv, n, v->nb[2], 0);
+    ggml_tensor * g2 = ggml_reshape_2d(ctx0, g, G0 * Hv, n);
+    ggml_tensor * b2 = ggml_reshape_2d(ctx0, b, Hv, n);
+    auto keep = [&](ggml_tensor * src, ggml_tensor * st) {
+        if (st) { ggml_build_forward_expand(gf, ggml_cpy(ctx0, src, ggml_view_2d(ctx0, st, src->ne[0], n, st->nb[1], 0))); }
+    };
+    ggml_tensor * s1 = build_rs(inp, ssm_states_all, hparams.n_embd_s(), 1);         // committed state [n_embd_s, 1]
+    if (llama_tree_lean()) {   // tree_lean: q / k / v / gate / beta stay alive (outputs) for the commit; no state copy
+        auto alive = [&](ggml_tensor * x) { ggml_set_output(x); if (x->view_src) { ggml_set_output(x->view_src); } };
+        alive(q); alive(k); alive(v); alive(g); alive(b);
+        if ((size_t) il < t.rf_q.size()) { t.rf_q[il] = q; t.rf_k[il] = k; t.rf_v[il] = v; t.rf_g[il] = g; t.rf_b[il] = b; }
+    } else {
+    keep(q2, t.st_q[il]); keep(k2, t.st_k[il]); keep(v2, t.st_v[il]); keep(g2, t.st_g[il]); keep(b2, t.st_b[il]);
+    if (t.st_s0[il]) { ggml_build_forward_expand(gf, ggml_cpy(ctx0, s1, ggml_view_1d(ctx0, t.st_s0[il], hparams.n_embd_s(), 0))); }
+    }
+    // one pass over the whole tree (ggml-cuda gated_delta_net_tree_cuda): every node from its parent's state, i.e. as if its path
+    // were decoded alone; -1: no state out (nothing is written back)
+    ggml_tensor * o = ggml_gated_delta_net(ctx0, q, k, v, g, b, ggml_reshape_4d(ctx0, s1, Sv, Sv, Hv, 1), -1);
+    o->src[9] = it->trav;                                  // the walk, its shared-memory levels
+    ggml_tensor * out = ggml_view_4d(ctx0, o, Sv, Hv, n, 1, Sv * sizeof(float), Sv * Hv * sizeof(float), (size_t) Sv * Hv * n * sizeof(float), 0);
+    cb(out, "tree_gdn", il);
+    return out;
 }

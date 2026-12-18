@@ -2364,6 +2364,45 @@ int ggml_metal_op_gated_delta_net(ggml_metal_op_t ctx, int idx) {
     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
 
+    if (op->src[9] != nullptr) {
+        // tree walk (see llama-tree.h): the tokens are the nodes of a tree of guesses. Never fused: the state, if
+        // any (K == 1), is written behind the attention scores
+        auto pipeline = ggml_metal_library_get_pipeline_gated_delta_net_tree(lib, op);
+
+        ggml_metal_kargs_gated_delta_net_tree args = {
+            /*.ne01   =*/ ne01,
+            /*.ne11   =*/ ne11,
+            /*.ne21   =*/ ne21,
+            /*.ne22   =*/ ne22,
+            /*.nb01   =*/ nb01,
+            /*.nb11   =*/ nb11,
+            /*.nb21   =*/ nb21,
+            /*.ns02   =*/ (int32_t) (nb02/sizeof(float)),
+            /*.ns12   =*/ (int32_t) (nb12/sizeof(float)),
+            /*.ns22   =*/ (int32_t) (nb22/sizeof(float)),
+            /*.n_trav =*/ (int32_t) (ggml_nelements(op->src[9])/3),
+        };
+
+        int ida = 0;
+
+        ggml_metal_encoder_set_pipeline(enc, pipeline);
+        ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args),                  ida++);
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), ida++); // q
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), ida++); // k
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[2]), ida++); // v
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[3]), ida++); // gate
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[4]), ida++); // beta
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[5]), ida++); // state
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         ida++); // dst
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[9]), ida++); // the walk
+
+        const int nsg = pipeline.nsg;
+
+        ggml_metal_encoder_dispatch_threadgroups(enc, ne20 / (4 * nsg), ne21, 1, 32, nsg, 1);
+
+        return 1;
+    }
+
     ggml_tensor * write_rows = nullptr;
     ggml_tensor * state_dst  = nullptr;
     ggml_tensor * fused_set_rows = nullptr;

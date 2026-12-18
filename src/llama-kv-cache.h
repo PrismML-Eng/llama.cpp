@@ -171,6 +171,9 @@ public:
 
     const llama_kv_cells & get_cells(llama_seq_id seq_id) const;
 
+    // tree check: remove seq_id from the cells of a tree decode that are not kept
+    void tree_prune(llama_seq_id seq_id, const std::vector<uint32_t> & cells_idx, const std::vector<char> & keep);
+
     // The stream holding seq_id's cells.
     uint32_t get_stream(llama_seq_id seq_id) const;
 
@@ -488,6 +491,8 @@ public:
 
     // see llama_kv_cache::get_prev_tokens()
     void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
+
+    std::vector<uint32_t> tree_cur_idxs() const;   // tree check: cell of each token of the current ubatch (stream 0)
 
 private:
     llama_memory_status status;

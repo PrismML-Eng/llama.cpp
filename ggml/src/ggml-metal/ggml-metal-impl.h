@@ -1066,6 +1066,21 @@ typedef struct {
     uint64_t nb_out; // 0 => snapshots are appended after the attn scores (unfused)
 } ggml_metal_kargs_gated_delta_net;
 
+// tree walk of the gated delta net (src[9], see llama-tree.h)
+typedef struct {
+    int32_t  ne01;
+    int32_t  ne11;
+    int32_t  ne21;
+    int32_t  ne22;
+    uint64_t nb01;
+    uint64_t nb11;
+    uint64_t nb21;
+    int32_t  ns02;
+    int32_t  ns12;
+    int32_t  ns22;
+    int32_t  n_trav;
+} ggml_metal_kargs_gated_delta_net_tree;
+
 typedef struct {
     int32_t  ne00;
     int32_t  ne01;

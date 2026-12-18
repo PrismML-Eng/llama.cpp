@@ -96,6 +96,13 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
 // assume idxs == [ 0, 1, 2, ..., draft.size() ]
 std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sampler * gsmpl, struct llama_context * ctx, const llama_tokens & draft, bool grammar_first = false);
 
+// tree check: the draft is a tree of guesses. Node 0 is the last sampled token, node j >= 1 holds draft[j - 1] and hangs
+// under parent[j]; idxs[j] is node j's batch row. Samples at the root, follows the child that holds the sampled token,
+// and repeats until no child matches. Returns the sampled tokens (at least 1); path = the nodes they were sampled at.
+std::vector<llama_token> common_sampler_sample_and_accept_tree(struct common_sampler * gsmpl, struct llama_context * ctx,
+        const std::vector<int> & idxs, const llama_tokens & draft, const std::vector<int32_t> & parent, std::vector<int32_t> & path,
+        bool grammar_first = false);
+
 uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl);
 
 // force the reasoning budget sampler (if any) to begin forcing its end sequence now.

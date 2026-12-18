@@ -1,4 +1,5 @@
 #include "llama-graph.h"
+#include "llama-tree.h"
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -1267,6 +1268,14 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
     // leave the mask unallocated if all attention layers have their own (e.g. qwen4exp QSA)
     if (inp_attn->self_kq_mask->buffer) {
         mctx->get_attn()->set_input_kq_mask(inp_attn->self_kq_mask, ubatch, cparams.causal_attn);
+    }
+
+    if (llama_tree_on(*ubatch)) {   // tree check: among the tree's own cells a node sees only its ancestors and itself
+        auto & tr = llama_tree_get();
+        tr.cells = mctx->get_attn()->tree_cur_idxs();
+        tr.pos0  = ubatch->pos[0];
+        GGML_ASSERT(inp_attn->self_kq_mask->buffer && "tree check: the model needs the shared attention mask");
+        llama_tree_patch_mask(inp_attn->self_kq_mask, tr);
     }
 
     if (inp_attn->self_k_rot) {
@@ -4547,4 +4556,25 @@ int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buck
     relative_bucket += (relative_position < max_exact ? relative_position : relative_position_if_large);
 
     return relative_bucket;
+}
+
+// tree check (see llama-tree.h)
+void llm_graph_input_tree::set_input(const llama_ubatch * ubatch) {
+    (void) ubatch;
+    const auto & t = llama_tree_get();
+    ggml_backend_tensor_set(win,  t.win.data(),  0, ggml_nbytes(win));
+    ggml_backend_tensor_set(trav, t.trav.data(), 0, ggml_nbytes(trav));
+}
+
+llm_graph_input_tree * llm_graph_context::build_inp_tree() const {
+    if (inp_tree) { return inp_tree; }
+    const auto & t = llama_tree_get();
+    auto inp = std::make_unique<llm_graph_input_tree>();
+    inp->win  = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, (int64_t) t.n * t.d_conv); ggml_set_input(inp->win);
+    inp->trav = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, (int64_t) 3 * t.n);        ggml_set_input(inp->trav);
+    ggml_set_name(inp->win,  "tree_win");
+    ggml_set_name(inp->trav, "tree_trav");
+    inp_tree = inp.get();
+    res->add_input(std::move(inp));
+    return inp_tree;
 }

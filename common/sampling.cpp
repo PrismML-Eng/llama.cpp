@@ -1112,6 +1112,44 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     return common_sampler_sample_and_accept_n(gsmpl, ctx, idxs, draft, grammar_first);
 }
 
+std::vector<llama_token> common_sampler_sample_and_accept_tree(struct common_sampler * gsmpl, struct llama_context * ctx,
+        const std::vector<int> & idxs, const llama_tokens & draft, const std::vector<int32_t> & parent, std::vector<int32_t> & path,
+        bool grammar_first) {
+    GGML_ASSERT(idxs.size() == draft.size() + 1 && parent.size() == idxs.size() && "idxs, parent: one per node");
+
+    const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
+
+    std::vector<llama_token> result;
+    path.assign(1, 0);
+    int32_t cur = 0;
+    while (true) {
+        const llama_token id = common_sampler_sample(gsmpl, ctx, idxs[cur], grammar_first);
+
+        common_sampler_accept(gsmpl, id, true);
+
+        result.push_back(id);
+
+        // do not move past an EOG - it is the last token either way
+        if (llama_vocab_is_eog(vocab, id)) {
+            break;
+        }
+        int32_t next = -1;
+        for (size_t j = (size_t) cur + 1; j < parent.size(); ++j) {
+            if (parent[j] == cur && draft[j - 1] == id) {
+                next = (int32_t) j;
+                break;
+            }
+        }
+        if (next < 0) {
+            break;
+        }
+        path.push_back(next);
+        cur = next;
+    }
+
+    return result;
+}
+
 uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl) {
     return llama_sampler_get_seed(gsmpl->chain);
 }

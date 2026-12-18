@@ -742,6 +742,19 @@ public:
     const llama_cross * cross = nullptr;
 };
 
+// index inputs of a tree pass (see llama-tree.h)
+class llm_graph_input_tree : public llm_graph_input_i {
+public:
+    llm_graph_input_tree() = default;
+    virtual ~llm_graph_input_tree() = default;
+
+    void set_input(const llama_ubatch * ubatch) override;
+    bool can_reuse(const llm_graph_params & params) override { (void) params; return true; }   // same shape: llm_graph_params::allow_reuse
+
+    ggml_tensor * win   = nullptr; // I32 [n * d_conv]
+    ggml_tensor * trav  = nullptr; // I32 [3 * n] the gated delta net's walk
+};
+
 class llm_graph_input_mem_hybrid : public llm_graph_input_i {
 public:
     llm_graph_input_mem_hybrid(
@@ -908,6 +921,7 @@ struct llm_graph_params {
     // return true if the "other" params would result in a graph with the same topology as with the current params
     //   having the same topology allows us to reuse the graph in some cases
     bool allow_reuse(const llm_graph_params & other) const {
+        if (cparams.tree_tag != other.cparams.tree_tag) { return false; }   // tree check: another graph
         // first check the ubatch
         bool can_reuse_ubatch =
             ubatch.equal_seqs() == other.ubatch.equal_seqs() &&
@@ -1186,6 +1200,9 @@ struct llm_graph_context {
 
     ggml_context * ctx0 = nullptr;
     ggml_cgraph  * gf   = nullptr;
+
+    mutable llm_graph_input_tree * inp_tree = nullptr;   // tree check
+    llm_graph_input_tree * build_inp_tree() const;
 
     llm_graph_context(const llm_graph_params & params);
     virtual ~llm_graph_context() = default;
