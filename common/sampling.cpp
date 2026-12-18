@@ -1112,6 +1112,15 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     return common_sampler_sample_and_accept_n(gsmpl, ctx, idxs, draft, grammar_first);
 }
 
+// LLAMA_SPEC_TREE_LENIENT=<ratio> (0 < ratio <= 1, default off): when the token the target samples is not among a node's
+// guesses, a guess is taken instead if the target itself could have sampled it (it survived the target's own sampler
+// chain) and gives it at least ratio times the probability of its most likely token. NOT exact: the output is no longer a
+// sample of the target's distribution, it leans towards the drafter's guesses. Off under a grammar or a forced reasoning end.
+static float common_spec_tree_lenient() {
+    static const float r = [] { const char * v = getenv("LLAMA_SPEC_TREE_LENIENT"); return v ? std::max(0.0f, std::min(1.0f, (float) atof(v))) : 0.0f; }();
+    return r;
+}
+
 std::vector<llama_token> common_sampler_sample_and_accept_tree(struct common_sampler * gsmpl, struct llama_context * ctx,
         const std::vector<int> & idxs, const llama_tokens & draft, const std::vector<int32_t> & parent, std::vector<int32_t> & path,
         bool grammar_first) {
@@ -1119,32 +1128,66 @@ std::vector<llama_token> common_sampler_sample_and_accept_tree(struct common_sam
 
     const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
 
+    const float lenient = common_spec_tree_lenient();
+    static int64_t n_exact = 0, n_lenient = 0, n_checks = 0;
+
     std::vector<llama_token> result;
     path.assign(1, 0);
     int32_t cur = 0;
     while (true) {
-        const llama_token id = common_sampler_sample(gsmpl, ctx, idxs[cur], grammar_first);
+        llama_token id = common_sampler_sample(gsmpl, ctx, idxs[cur], grammar_first);
+
+        int32_t next = -1;
+        if (!llama_vocab_is_eog(vocab, id)) {
+            for (size_t j = (size_t) cur + 1; j < parent.size(); ++j) {
+                if (parent[j] == cur && draft[j - 1] == id) {
+                    next = (int32_t) j;
+                    break;
+                }
+            }
+            if (next >= 0) {
+                n_exact++;
+            } else if (lenient > 0.0f && !grammar_should_apply(gsmpl) &&
+                    !(gsmpl->rbudget && common_reasoning_budget_get_state(gsmpl->rbudget) == REASONING_BUDGET_FORCING)) {
+                // the guess under this node the target likes best, among the tokens its own sampler chain kept
+                auto & cur_p = gsmpl->cur_p;
+                float p_max = 0.0f;
+                for (size_t i = 0; i < cur_p.size; ++i) { p_max = std::max(p_max, cur_p.data[i].p); }
+                float  p_best = 0.0f;
+                size_t i_best = 0;
+                for (size_t j = (size_t) cur + 1; j < parent.size() && p_max > 0.0f; ++j) {
+                    if (parent[j] != cur || llama_vocab_is_eog(vocab, draft[j - 1])) { continue; }
+                    for (size_t i = 0; i < cur_p.size; ++i) {
+                        if (cur_p.data[i].id == draft[j - 1] && cur_p.data[i].p > p_best) {
+                            p_best = cur_p.data[i].p; i_best = i; next = (int32_t) j;
+                        }
+                    }
+                }
+                if (next >= 0 && p_best >= lenient * p_max) {
+                    id = draft[next - 1];
+                    cur_p.selected = (int64_t) i_best;
+                    n_lenient++;
+                } else {
+                    next = -1;
+                }
+            }
+        }
 
         common_sampler_accept(gsmpl, id, true);
 
         result.push_back(id);
 
         // do not move past an EOG - it is the last token either way
-        if (llama_vocab_is_eog(vocab, id)) {
-            break;
-        }
-        int32_t next = -1;
-        for (size_t j = (size_t) cur + 1; j < parent.size(); ++j) {
-            if (parent[j] == cur && draft[j - 1] == id) {
-                next = (int32_t) j;
-                break;
-            }
-        }
         if (next < 0) {
             break;
         }
         path.push_back(next);
         cur = next;
+    }
+
+    if (lenient > 0.0f && ++n_checks % 200 == 0) {
+        LOG_INF("%s: lenient %.2f: of the guesses kept, %.1f%% were not the target's own pick (%lld of %lld)\n", __func__, lenient,
+                100.0 * n_lenient / std::max<int64_t>(1, n_exact + n_lenient), (long long) n_lenient, (long long) (n_exact + n_lenient));
     }
 
     return result;
