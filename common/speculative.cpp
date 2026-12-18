@@ -2383,8 +2383,29 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
             return;
         }
 
+        // LLAMA_SPEC_TIMING=1: where a draft's time goes (the block decode with its wait, then reading the guesses)
+        static const bool timing = getenv("LLAMA_SPEC_TIMING") != nullptr;
+        static int64_t t_dec_us = 0, t_read_us = 0, n_timed = 0;
+        const int64_t t_dec0 = timing ? ggml_time_us() : 0;
+
         // decode all sequence's noise block in a single batch
         int ret = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        if (timing) {
+            llama_synchronize(ctx_dft);
+            t_dec_us += ggml_time_us() - t_dec0;
+        }
+        const int64_t t_read0 = timing ? ggml_time_us() : 0;
+        struct read_timer {
+            int64_t t0; bool on;
+            ~read_timer() {
+                if (!on) { return; }
+                t_read_us += ggml_time_us() - t0;
+                if (++n_timed % 100 == 0) {
+                    LOG_INF("draft timing: block decode %.1f ms, reading the guesses %.1f ms\n", t_dec_us / 1000.0 / n_timed, t_read_us / 1000.0 / n_timed);
+                    t_dec_us = t_read_us = n_timed = 0;
+                }
+            }
+        } read_timer_guard{ t_read0, timing };
         if (ret != 0) {
             LOG_WRN("%s: llama_process returned %d\n", __func__, ret);
             return;

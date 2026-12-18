@@ -80,7 +80,9 @@ static common_speculative_output_limits server_output_limits(const common_params
     }
 
     auto result = common_speculative_get_output_limits(
-            params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative));
+            params.n_batch, params.n_parallel,
+            // a tree check has LLAMA_SPEC_TREE rows with the sampled token, each with an output
+            std::max(common_speculative_n_max(&params.speculative), common_speculative_tree_rows() - 1));
 
     result.total   = std::max<int32_t>(1, result.total);
     result.per_seq = std::max<int32_t>(1, result.per_seq);
