@@ -18,6 +18,8 @@
 
 #include "repack.h"
 
+#include <type_traits>
+
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Woverlength-strings"
 #endif
@@ -4256,6 +4258,74 @@ static int repack_pq2_0_to_pq2_0_4_bl(struct ggml_tensor *       t,
     return 0;
 }
 
+// PTQ1_0 -> PQ2_0, one block, lossless: the same trits t in {-1, 0, +1} (2-bit code t + 1) and the same fp16
+// scale, so the dequantized weights are identical. Trit order follows dequantize_row_ptq1_0: qs bytes in stages
+// of 16 and 8 (5 trits each, trit n of every byte of the stage before trit n + 1), then qh (4 trits each).
+static void ptq1_0_to_pq2_0_block(const block_ptq1_0 * GGML_RESTRICT in, block_pq2_0 * GGML_RESTRICT out) {
+    static const uint8_t pow3[5] = {1, 3, 9, 27, 81};
+    memset(out->qs, 0, sizeof(out->qs));
+    out->d = in->d;
+    int j = 0;
+    const auto put = [&](uint8_t q, int n) {
+        const uint8_t code = (uint8_t) (((uint16_t) (uint8_t) (q * pow3[n]) * 3) >> 8);   // t + 1, in {0, 1, 2}
+        out->qs[j / 4] |= (uint8_t) (code << ((j % 4) * 2));
+        ++j;
+    };
+    static const int stages[3] = {32, 16, 8};
+    int b = 0;
+    for (int st = 0; st < 3; ++st) {
+        const int c = stages[st];
+        for (; b + c <= (int) sizeof(in->qs); b += c) {
+            for (int n = 0; n < 5; ++n) {
+                for (int m = 0; m < c; ++m) {
+                    put(in->qs[b + m], n);
+                }
+            }
+        }
+    }
+    for (int n = 0; n < 4; ++n) {
+        for (int h = 0; h < (int) sizeof(in->qh); ++h) {
+            put(in->qh[h], n);
+        }
+    }
+    GGML_ASSERT(j == QK_PTQ1_0);
+}
+
+// PTQ1_0 rows repacked into the PQ2_0 x4 layout (issue #324): the PTQ1_0 file then runs on the PQ2_0 GEMV/GEMM
+// kernels. Repacked bytes per row: ggml_row_size(GGML_TYPE_PQ2_0, ne0) (34 per 128 weights, against 28 in the file).
+static int repack_ptq1_0_to_pq2_0_4_bl(struct ggml_tensor *       t,
+                                       int                        interleave_block,
+                                       const void * GGML_RESTRICT data,
+                                       size_t                     data_size) {
+    GGML_ASSERT(t->type == GGML_TYPE_PTQ1_0);
+    GGML_ASSERT(interleave_block == 8);
+    static_assert(QK_PTQ1_0 == QK_PQ2_0, "PTQ1_0 and PQ2_0 must share the group size");
+    constexpr int nrows_interleaved = 4;
+
+    block_pq2_0x4 *      dst = (block_pq2_0x4 *) t->data;
+    const block_ptq1_0 * src = (const block_ptq1_0 *) data;
+    block_pq2_0          dst_tmp[4];
+    int                  nrow    = ggml_nrows(t);
+    int                  nblocks = t->ne[0] / QK_PTQ1_0;
+
+    GGML_ASSERT(data_size == (size_t) nrow * nblocks * sizeof(block_ptq1_0));
+
+    if (t->ne[1] % nrows_interleaved != 0) {
+        return -1;
+    }
+
+    for (int b = 0; b < nrow; b += nrows_interleaved) {
+        for (int64_t x = 0; x < nblocks; x++) {
+            for (int i = 0; i < nrows_interleaved; i++) {
+                ptq1_0_to_pq2_0_block(&src[x + (int64_t) i * nblocks], &dst_tmp[i]);
+            }
+            *dst++ = make_block_pq2_0x4(dst_tmp, interleave_block);
+        }
+        src += nrows_interleaved * nblocks;
+    }
+    return 0;
+}
+
 static block_q8_0x16 make_block_q8_0x16(block_q8_0 * in, unsigned int blck_size_interleave) {
     block_q8_0x16 out;
 
@@ -4693,6 +4763,10 @@ template <> int repack<block_pq2_0, 8, 4>(struct ggml_tensor * t, const void * d
     return repack_pq2_0_to_pq2_0_4_bl(t, 8, data, data_size);
 }
 
+template <> int repack<block_ptq1_0, 8, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
+    return repack_ptq1_0_to_pq2_0_4_bl(t, 8, data, data_size);
+}
+
 #if defined __riscv_zvfh
 template <> int repack<block_q4_0, 1, 16>(struct ggml_tensor * t, const void * data, size_t data_size) {
     return repack_q4_0_to_q4_0_16_bl(t, 1, data, data_size);
@@ -4803,6 +4877,15 @@ template <> void gemv<block_pq2_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_
 }
 
 template <> void gemv<block_pq2_0, 8, 4, GGML_TYPE_Q8_K>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
+    ggml_gemv_pq2_0_4x8_q8_K(n, s, bs, vx, vy, nr, nc);
+}
+
+// PTQ1_0 repacked to PQ2_0 x4 (repack_ptq1_0_to_pq2_0_4_bl): the PQ2_0 kernels
+template <> void gemv<block_ptq1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
+    ggml_gemv_pq2_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
+}
+
+template <> void gemv<block_ptq1_0, 8, 4, GGML_TYPE_Q8_K>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
     ggml_gemv_pq2_0_4x8_q8_K(n, s, bs, vx, vy, nr, nc);
 }
 
@@ -4919,6 +5002,14 @@ template <> void gemm<block_pq2_0, 8, 4, GGML_TYPE_Q8_K>(int n, float * s, size_
     ggml_gemm_pq2_0_4x8_q8_K(n, s, bs, vx, vy, nr, nc);
 }
 
+template <> void gemm<block_ptq1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
+    ggml_gemm_pq2_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
+}
+
+template <> void gemm<block_ptq1_0, 8, 4, GGML_TYPE_Q8_K>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
+    ggml_gemm_pq2_0_4x8_q8_K(n, s, bs, vx, vy, nr, nc);
+}
+
 #if defined __riscv_zvfh
 template <> void gemm<block_q4_0, 1, 16, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
     ggml_gemm_q4_0_16x1_q8_0(n, s, bs, vx, vy, nr, nc);
@@ -5019,7 +5110,11 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         const int64_t i1 = i11;
         const int64_t i2 = i12;
 
-        const char * src0_ptr = (const char *) src0->data + i02 * nb02;
+        // PTQ1_0 is held repacked as PQ2_0 x4: rows are ggml_row_size(PQ2_0, ne00) bytes apart, not nb01
+        const size_t row_stride = std::is_same<BLOC_TYPE, block_ptq1_0>::value ? ggml_row_size(GGML_TYPE_PQ2_0, ne00) : nb01;
+        const size_t mat_stride = std::is_same<BLOC_TYPE, block_ptq1_0>::value ? row_stride * ne01 : nb02;
+
+        const char * src0_ptr = (const char *) src0->data + i02 * mat_stride;
         const char * src1_ptr = (const char *) params->wdata + (i11 + i12 * ne11) * src1_col_stride;
         char *       dst_ptr  = ((char *) dst->data + (i1 * nb1 + i2 * nb2));
 
@@ -5031,12 +5126,12 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         // If there are more than three rows in src1, use gemm; otherwise, use gemv.
         if (nrows > 3) {
             gemm<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(ne00, (float *) (dst_ptr) + src0_start, nb1 / nb0,
-                                                             src0_ptr + src0_start * nb01, src1_ptr,
+                                                             src0_ptr + src0_start * row_stride, src1_ptr,
                                                              nrows - (nrows % 4), ncols);
         }
         for (int iter = nrows - (nrows % 4); iter < nrows; iter++) {
             gemv<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(ne00, (float *) (dst_ptr + (iter * nb1)) + src0_start,
-                                                             ne01, src0_ptr + src0_start * nb01,
+                                                             ne01, src0_ptr + src0_start * row_stride,
                                                              src1_ptr + (src1_col_stride * iter), 1 /* nrows */, ncols);
         }
     }
@@ -5317,6 +5412,12 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 
 }  // namespace ggml::cpu::repack
 
+// GGML_CPU_REPACK_PTQ1_0=0 in the environment keeps PTQ1_0 on its vec_dot path (A/B and exactness checks)
+static bool ggml_cpu_repack_ptq1_0_enabled(void) {
+    static const bool on = [] { const char * e = getenv("GGML_CPU_REPACK_PTQ1_0"); return !(e && e[0] == '0'); }();
+    return on;
+}
+
 static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
     // instance for Q1_0
     static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;
@@ -5359,6 +5460,9 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
     // instance for PQ2_0
     static const ggml::cpu::repack::tensor_traits<block_pq2_0, 8, 4, GGML_TYPE_Q8_0> pq2_0_4x8_q8_0;
     static const ggml::cpu::repack::tensor_traits<block_pq2_0, 8, 4, GGML_TYPE_Q8_K> pq2_0_4x8_q8_K;
+    // instance for PTQ1_0 (repacked to the PQ2_0 x4 layout, PQ2_0 kernels)
+    static const ggml::cpu::repack::tensor_traits<block_ptq1_0, 8, 4, GGML_TYPE_Q8_0> ptq1_0_4x8_q8_0;
+    static const ggml::cpu::repack::tensor_traits<block_ptq1_0, 8, 4, GGML_TYPE_Q8_K> ptq1_0_4x8_q8_K;
 
     // instances for RISC-V
     //
@@ -5561,6 +5665,20 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
             }
         }
 #endif
+    } else if (cur->type == GGML_TYPE_PTQ1_0 && ggml_cpu_repack_ptq1_0_enabled() && cur->ne[2] == 1 && cur->ne[3] == 1) {
+        // issue #324: the PQ2_0 x4 kernels on a lossless repack of the PTQ1_0 trits (same conditions as PQ2_0)
+        if (ggml_cpu_has_avx512() && ggml_cpu_has_avx512_vnni()) {
+            if (cur->ne[0] % QK_PQ2_0 == 0 && cur->ne[1] % 4 == 0) {
+                return &ptq1_0_4x8_q8_0;
+            }
+        }
+#if defined(__aarch64__)
+        if (ggml_cpu_has_neon()) {
+            if (cur->ne[0] % QK_K == 0 && cur->ne[1] % 4 == 0) {
+                return &ptq1_0_4x8_q8_K;
+            }
+        }
+#endif
     }
 
     return nullptr;
@@ -5639,6 +5757,16 @@ static size_t ggml_backend_cpu_repack_buffer_type_get_alignment(ggml_backend_buf
     GGML_UNUSED(buft);
 }
 
+// a PTQ1_0 tensor that is repacked takes the PQ2_0 size (34 bytes per 128 weights instead of 28)
+static size_t ggml_backend_cpu_repack_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const struct ggml_tensor * tensor) {
+    if (tensor->type == GGML_TYPE_PTQ1_0 && ggml_repack_get_optimal_repack_type(tensor) != nullptr) {
+        return ggml_row_size(GGML_TYPE_PQ2_0, tensor->ne[0]) * ggml_nrows(tensor);
+    }
+    return ggml_nbytes(tensor);
+
+    GGML_UNUSED(buft);
+}
+
 namespace ggml::cpu::repack {
 class extra_buffer_type : ggml::cpu::extra_buffer_type {
     bool supports_op(ggml_backend_dev_t, const struct ggml_tensor * op) override {
@@ -5696,7 +5824,7 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
                            /* .alloc_buffer_n       = */ nullptr,
                            /* .get_alignment        = */ ggml_backend_cpu_repack_buffer_type_get_alignment,
                            /* .get_max_size         = */ nullptr,  // defaults to SIZE_MAX
-                           /* .get_alloc_size       = */ nullptr,  // defaults to ggml_nbytes
+                           /* .get_alloc_size       = */ ggml_backend_cpu_repack_buffer_type_get_alloc_size,
                            /* .get_alloc_size_n     = */ NULL,
                            /* .is_host              = */ nullptr,
                            },
