@@ -6492,8 +6492,8 @@ struct ggml_tensor * ggml_gated_delta_net(
     GGML_ASSERT(state->ne[1] == S_v);
     GGML_ASSERT(state->ne[2] == H);
     GGML_ASSERT(state->ne[3] == n_seqs);
-    GGML_ASSERT(K >= 1);
-    const int64_t state_rows = K * S_v * n_seqs;
+    GGML_ASSERT(K >= 1 || K == -1);   // tree walk (src[9]): -1 = no state out (one slot is still allocated)
+    const int64_t state_rows = (K < 0 ? 1 : K) * S_v * n_seqs;
     const int64_t ne[4] = { S_v * H, n_tokens * n_seqs + state_rows, 1, 1 };
     struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
 

@@ -981,6 +981,14 @@ typedef struct {
     uint64_t nb2;
 } ggml_metal_kargs_ssm_conv;
 
+// tree check (llama-tree.h): the short conv over each node's own window, and the conv state after the accepted path
+typedef struct {
+    int32_t  n_ch;       // channels
+    int32_t  n_node;     // nodes (0 for the commit)
+    uint64_t nb11;       // bytes per channel of the conv kernel
+    uint64_t row_bytes;  // bytes per row of the conv state cache
+} ggml_metal_kargs_ssm_conv_tree;
+
 typedef struct {
     int32_t  nr;    // channels
     uint64_t nbs0;  // state: time stride
@@ -1065,6 +1073,21 @@ typedef struct {
     uint64_t nb3;
     uint64_t nb_out; // 0 => snapshots are appended after the attn scores (unfused)
 } ggml_metal_kargs_gated_delta_net;
+
+// tree walk of the gated delta net (src[9], see llama-tree.h)
+typedef struct {
+    int32_t  ne01;
+    int32_t  ne11;
+    int32_t  ne21;
+    int32_t  ne22;
+    uint64_t nb01;
+    uint64_t nb11;
+    uint64_t nb21;
+    int32_t  ns02;
+    int32_t  ns12;
+    int32_t  ns22;
+    int32_t  n_trav;
+} ggml_metal_kargs_gated_delta_net_tree;
 
 typedef struct {
     int32_t  ne00;

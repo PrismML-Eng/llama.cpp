@@ -1112,6 +1112,67 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     return common_sampler_sample_and_accept_n(gsmpl, ctx, idxs, draft, grammar_first);
 }
 
+std::vector<llama_token> common_sampler_sample_and_accept_tree(struct common_sampler * gsmpl, struct llama_context * ctx,
+        const std::vector<int> & idxs, const llama_tokens & draft, const std::vector<int32_t> & parent, std::vector<int32_t> & path,
+        float lenient, bool grammar_first) {
+    GGML_ASSERT(idxs.size() == draft.size() + 1 && parent.size() == idxs.size() && "idxs, parent: one per node");
+
+    const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
+
+    std::vector<llama_token> result;
+    path.assign(1, 0);
+    int32_t cur = 0;
+    while (true) {
+        llama_token id = common_sampler_sample(gsmpl, ctx, idxs[cur], grammar_first);
+
+        int32_t next = -1;
+        if (!llama_vocab_is_eog(vocab, id)) {
+            for (size_t j = (size_t) cur + 1; j < parent.size(); ++j) {
+                if (parent[j] == cur && draft[j - 1] == id) {
+                    next = (int32_t) j;
+                    break;
+                }
+            }
+            if (next < 0 && lenient > 0.0f && !grammar_should_apply(gsmpl) &&
+                    !(gsmpl->rbudget && common_reasoning_budget_get_state(gsmpl->rbudget) == REASONING_BUDGET_FORCING)) {
+                // the guess under this node the target likes best, among the tokens its own sampler chain kept
+                auto & cur_p = gsmpl->cur_p;
+                float p_max = 0.0f;
+                for (size_t i = 0; i < cur_p.size; ++i) { p_max = std::max(p_max, cur_p.data[i].p); }
+                float  p_best = 0.0f;
+                size_t i_best = 0;
+                for (size_t j = (size_t) cur + 1; j < parent.size() && p_max > 0.0f; ++j) {
+                    if (parent[j] != cur || llama_vocab_is_eog(vocab, draft[j - 1])) { continue; }
+                    for (size_t i = 0; i < cur_p.size; ++i) {
+                        if (cur_p.data[i].id == draft[j - 1] && cur_p.data[i].p > p_best) {
+                            p_best = cur_p.data[i].p; i_best = i; next = (int32_t) j;
+                        }
+                    }
+                }
+                if (next >= 0 && p_best >= lenient * p_max) {
+                    id = draft[next - 1];
+                    cur_p.selected = (int64_t) i_best;
+                } else {
+                    next = -1;
+                }
+            }
+        }
+
+        common_sampler_accept(gsmpl, id, true);
+
+        result.push_back(id);
+
+        // do not move past an EOG - it is the last token either way
+        if (next < 0) {
+            break;
+        }
+        path.push_back(next);
+        cur = next;
+    }
+
+    return result;
+}
+
 uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl) {
     return llama_sampler_get_seed(gsmpl->chain);
 }

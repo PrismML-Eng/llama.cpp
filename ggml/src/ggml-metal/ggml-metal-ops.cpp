@@ -1915,6 +1915,42 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
 
+    if (op->src[2] != nullptr) {
+        // tree check (llama-tree.h): src = x [C, n] | conv kernel [4, C] | window or state steps (I32) | conv state cache | rows (I32)
+        const bool commit = ggml_get_op_params_i32(op, 0) == 1;
+        const ggml_tensor * x = op->src[0];
+        GGML_ASSERT(x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && op->src[3]->type == GGML_TYPE_F32);
+        GGML_ASSERT(op->src[2]->type == GGML_TYPE_I32 && op->src[4]->type == GGML_TYPE_I32);
+        GGML_ASSERT(commit || (op->src[1]->ne[0] == 4 && op->src[1]->type == GGML_TYPE_F32));
+
+        ggml_metal_kargs_ssm_conv_tree targs = {
+            /*.n_ch      =*/ (int32_t) x->ne[0],
+            /*.n_node    =*/ commit ? 0 : (int32_t) x->ne[1],
+            /*.nb11      =*/ op->src[1]->nb[1],
+            /*.row_bytes =*/ op->src[3]->nb[1],
+        };
+
+        auto pipeline = ggml_metal_library_get_pipeline_ssm_conv_tree(lib, commit);
+
+        int ida = 0;
+        ggml_metal_encoder_set_pipeline(enc, pipeline);
+        ggml_metal_encoder_set_bytes (enc, &targs, sizeof(targs),                 ida++);
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[0]), ida++); // x
+        if (!commit) {
+            ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[1]), ida++); // conv kernel
+        }
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[2]), ida++); // window / state steps
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[3]), ida++); // conv state cache
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[4]), ida++); // rows
+        if (!commit) {
+            ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op),     ida++); // dst
+        }
+
+        ggml_metal_encoder_dispatch_threadgroups(enc, (targs.n_ch + 255)/256, commit ? 1 : targs.n_node, 1, 256, 1, 1);
+
+        return 1;
+    }
+
     int n_fuse = 1;
     bool use_silu = false;
 
@@ -2363,6 +2399,46 @@ int ggml_metal_op_gated_delta_net(ggml_metal_op_t ctx, int idx) {
     GGML_TENSOR_LOCALS(uint64_t, nb2, op->src[2], nb);
     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
+
+    if (op->src[9] != nullptr) {
+        // tree walk (see llama-tree.h): the tokens are the nodes of a tree of guesses. Never fused: the state is read
+        // from, and by the commit (K == 1) written to, the state cache itself
+        auto pipeline = ggml_metal_library_get_pipeline_gated_delta_net_tree(lib, op);
+
+        ggml_metal_kargs_gated_delta_net_tree args = {
+            /*.ne01   =*/ ne01,
+            /*.ne11   =*/ ne11,
+            /*.ne21   =*/ ne21,
+            /*.ne22   =*/ ne22,
+            /*.nb01   =*/ nb01,
+            /*.nb11   =*/ nb11,
+            /*.nb21   =*/ nb21,
+            /*.ns02   =*/ (int32_t) (nb02/sizeof(float)),
+            /*.ns12   =*/ (int32_t) (nb12/sizeof(float)),
+            /*.ns22   =*/ (int32_t) (nb22/sizeof(float)),
+            /*.n_trav =*/ (int32_t) (ggml_nelements(op->src[9])/3),
+        };
+
+        int ida = 0;
+
+        ggml_metal_encoder_set_pipeline(enc, pipeline);
+        ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args),                  ida++);
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), ida++); // q
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), ida++); // k
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[2]), ida++); // v
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[3]), ida++); // gate
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[4]), ida++); // beta
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[5]), ida++); // state cache
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         ida++); // dst (the attention outputs; unused by the commit)
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[9]), ida++); // the walk
+        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[8]), ida++); // rows
+
+        const int nsg = pipeline.nsg;
+
+        ggml_metal_encoder_dispatch_threadgroups(enc, ne20 / (4 * nsg), ne21, 1, 32, nsg, 1);
+
+        return 1;
+    }
 
     ggml_tensor * write_rows = nullptr;
     ggml_tensor * state_dst  = nullptr;

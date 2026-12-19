@@ -16,6 +16,7 @@ struct llama_cparams {
     uint32_t n_ubatch;
     uint32_t n_seq_max;
     uint32_t n_rs_seq;        // number of recurrent-state snapshots per seq for rollback
+    uint64_t tree_tag = 0;    // shape of the tree in the next decode (0 = none); graphs are reused only for the same shape
     uint32_t n_outputs_max;   // max outputs supported by the context
     uint32_t n_outputs_max_per_seq;
     uint32_t n_kv_vram_cells; // tiered KV: cells past this live in host memory (0 = all in device memory)

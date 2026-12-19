@@ -102,6 +102,12 @@ struct llm_build_delta_net_base : public llm_graph_context {
     ggml_tensor * gdn_raw_dt_bias = nullptr;
     ggml_tensor * gdn_raw_a       = nullptr;
 
+    // tree check: the conv on each node's own window, and the gated delta net once per root-to-leaf path (see llama-tree.h)
+    ggml_tensor * build_tree_conv(llm_graph_input_rs * inp, ggml_tensor * conv_states_all, ggml_tensor * qkv_mixed,
+            int64_t conv_kernel_size, int64_t conv_channels, ggml_tensor * conv_kernel, int il);
+    ggml_tensor * build_tree_gdn(llm_graph_input_rs * inp, ggml_tensor * ssm_states_all, ggml_tensor * q, ggml_tensor * k,
+            ggml_tensor * v, ggml_tensor * g, ggml_tensor * b, int il);
+
     ggml_tensor * build_recurrent_attn(
             llm_graph_input_rs * inp,
             ggml_tensor *        ssm_states_all,

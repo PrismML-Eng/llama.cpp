@@ -107,6 +107,13 @@ void common_speculative_draft(common_speculative * spec);
 // informs the speculative context that n_accepted tokens were accepted by the target model
 void common_speculative_accept(common_speculative * spec, llama_seq_id, uint16_t n_accepted);
 
+// tree check (--spec-draft-tree, draft-dflash on a hybrid target): the last draft of seq_id is a tree of guesses.
+// parent[0] = -1 is the last sampled token, parent[j] the node draft token j - 1 hangs under (breadth-first order).
+// Returns false when the last draft is a plain chain.
+bool common_speculative_tree_get(common_speculative * spec, llama_seq_id seq_id, std::vector<int32_t> & parent);
+// feed the drafter the target's rows of the accepted path only (batch rows, in path order, at pos0, pos0 + 1, ...)
+bool common_speculative_tree_process(common_speculative * spec, llama_seq_id seq_id, const std::vector<int32_t> & rows, llama_pos pos0);
+
 // (optional) get/set internal state
 bool common_speculative_get_state(common_speculative * spec, llama_seq_id seq_id, std::vector<uint8_t> & data);
 void common_speculative_set_state(common_speculative * spec, llama_seq_id seq_id, const std::vector<uint8_t> & data);

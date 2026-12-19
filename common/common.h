@@ -355,6 +355,13 @@ struct common_params_speculative_draft {
 
     bool probabilistic = false; // sample the draft and verify by rejection, instead of argmax and match
 
+    // tree check (draft-dflash on a hybrid target, see src/llama-tree.h): a check verifies a tree of the drafter's best
+    // guesses in one target pass. tree_rows counts the tree's rows with the last sampled token; 0 = a chain.
+    int32_t tree_rows = 0;
+    // > 0: when the target's sampled token is not among a node's guesses, the guess the target likes best is kept if it
+    // survived the target's own sampler chain with at least this fraction of its top token's probability. Not exact.
+    float tree_lenient = 0.0f;
+
     common_params_model mparams;
 
     llama_context * ctx_tgt = nullptr;
