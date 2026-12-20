@@ -165,27 +165,20 @@ void quantize_row_pq2_0_ref(const float * GGML_RESTRICT x, block_pq2_0 * GGML_RE
 // to the buffer boundary (nobody wants to clip more than 6.25% of a 2-bit block),
 // matching the Vulkan kernel. The common p2/p98 case (lo_k = hi_k = 3) uses a
 // register-only 3-element fast path with zero dynamic array indexing.
-void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_RESTRICT y, int64_t k) {
+// core: outlier-aware range quantization with an explicit percentile range [lo_frac, hi_frac].
+// used by the CPU set_rows path (the range is passed via op params, see llama_kv_cache) and
+// by quantize_row_pq2_0m_ref().
+void quantize_row_pq2_0m_ref_range(const float * GGML_RESTRICT x, block_pq2_0m * GGML_RESTRICT y, int64_t k, float lo_frac, float hi_frac) {
     static const int qk = QK_PQ2_0;
 
     assert(k % qk == 0);
 
     const int nb = k / qk;
 
-    static int lo_idx = 0;
-    static int hi_idx = qk - 1;
-    static int inited = 0;
-    if (!inited) {
-        const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
-        const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
-        const float lo_frac = lo_env ? (float)atof(lo_env) : 0.02f;
-        const float hi_frac = hi_env ? (float)atof(hi_env) : 0.98f;
-        lo_idx = (int)ceil(lo_frac * (float)qk) - 1;
-        hi_idx = (int)ceil(hi_frac * (float)qk) - 1;
-        if (lo_idx < 0) lo_idx = 0;
-        if (hi_idx >= qk) hi_idx = qk - 1;
-        inited = 1;
-    }
+    int lo_idx = (int)ceil(lo_frac * (float)qk) - 1;
+    int hi_idx = (int)ceil(hi_frac * (float)qk) - 1;
+    if (lo_idx < 0) lo_idx = 0;
+    if (hi_idx >= qk) hi_idx = qk - 1;
 
     const int K = 8; // buffer size: covers percentiles up to p6.25 / p93.75
     // Clamp the order-statistic counts to K so the streaming buffers are always
@@ -290,6 +283,24 @@ void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_
             y[i].qs[byte_index] |= ((uint8_t)q << bit_offset);
         }
     }
+}
+
+// legacy wrapper for the model-quantization path (ggml_quantize): reads the
+// LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI env vars once per process and delegates to
+// quantize_row_pq2_0m_ref_range(). the KV-cache path (set_rows) passes the range
+// via op params instead, see llama_kv_cache::set_pq2_0m_range().
+void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_RESTRICT y, int64_t k) {
+    static float lo_frac = 0.0f;
+    static float hi_frac = 0.0f;
+    static int inited = 0;
+    if (!inited) {
+        const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
+        const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
+        lo_frac = lo_env ? (float)atof(lo_env) : 0.02f;
+        hi_frac = hi_env ? (float)atof(hi_env) : 0.98f;
+        inited = 1;
+    }
+    quantize_row_pq2_0m_ref_range(x, y, k, lo_frac, hi_frac);
 }
 
 // reference implementation for deterministic creation of model files

@@ -10963,13 +10963,13 @@ void ggml_vk_cpy(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_t
 
     // PQ2_0M KV-cache quantization uses an outlier-aware (robust) block range on the
     // CPU (quantize_row_pq2_0m_ref). Keep the Vulkan device-side quantize in sync by
-    // passing the same [p_lo, p_hi] percentiles (LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) to
-    // the shader via the (otherwise unused) param1/param2 push-constant slots.
+    // passing the same [p_lo, p_hi] percentiles to the shader via the (otherwise unused)
+    // param1/param2 push-constant slots. The range is set via op params by the KV cache
+    // (llama_kv_cache::set_pq2_0m_range); defaults to p2/p98 if unset.
     if (dst->type == GGML_TYPE_PQ2_0M) {
-        const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
-        const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
-        p.param1 = lo_env ? (float)atof(lo_env) : 0.02f;
-        p.param2 = hi_env ? (float)atof(hi_env) : 0.98f;
+        const float * op_params = (const float *) dst->op_params;
+        p.param1 = (op_params[0] == 0.0f && op_params[1] == 0.0f) ? 0.02f : op_params[0];
+        p.param2 = (op_params[0] == 0.0f && op_params[1] == 0.0f) ? 0.98f : op_params[1];
     }
 
     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_CPY, std::move(p));
@@ -10998,13 +10998,13 @@ void ggml_vk_set_rows(ggml_backend_vk_context * ctx, vk_context& subctx, const g
 
     // PQ2_0M KV-cache quantization uses an outlier-aware (robust) block range on the
     // CPU (quantize_row_pq2_0m_ref). Keep the Vulkan device-side quantize in sync by
-    // passing the same [p_lo, p_hi] percentiles (LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) to
-    // the shader via the (otherwise unused) param1/param2 push-constant slots.
+    // passing the same [p_lo, p_hi] percentiles to the shader via the (otherwise unused)
+    // param1/param2 push-constant slots. The range is set via op params by the KV cache
+    // (llama_kv_cache::set_pq2_0m_range); defaults to p2/p98 if unset.
     if (dst->type == GGML_TYPE_PQ2_0M) {
-        const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
-        const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
-        pc.param1 = lo_env ? (float)atof(lo_env) : 0.02f;
-        pc.param2 = hi_env ? (float)atof(hi_env) : 0.98f;
+        const float * op_params = (const float *) dst->op_params;
+        pc.param1 = (op_params[0] == 0.0f && op_params[1] == 0.0f) ? 0.02f : op_params[0];
+        pc.param2 = (op_params[0] == 0.0f && op_params[1] == 0.0f) ? 0.98f : op_params[1];
     }
 
     ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_SET_ROWS, std::move(pc));

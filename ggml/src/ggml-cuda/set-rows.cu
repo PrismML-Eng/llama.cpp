@@ -327,12 +327,12 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
         );
     } else if (dst->type == GGML_TYPE_PQ2_0M) {
         // outlier-aware (robust) range, matching the CPU reference
-        // (quantize_row_pq2_0m_ref): default p2/p98, tunable via
-        // LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI
-        const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
-        const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
-        const float lo_frac = lo_env ? (float)atof(lo_env) : 0.02f;
-        const float hi_frac = hi_env ? (float)atof(hi_env) : 0.98f;
+        // (quantize_row_pq2_0m_ref): the range is set via op params by the
+        // KV cache (llama_kv_cache::set_pq2_0m_range); defaults to p2/p98 if unset
+        const float lo_frac = ggml_get_op_params_f32(dst, 0);
+        const float hi_frac = ggml_get_op_params_f32(dst, 1);
+        const float lo = (lo_frac == 0.0f && hi_frac == 0.0f) ? 0.02f : lo_frac;
+        const float hi = (lo_frac == 0.0f && hi_frac == 0.0f) ? 0.98f : hi_frac;
         set_rows_cuda_quant<idx_t, block_pq2_0m, QK_PQ2_0, quantize_f32_pq2_0m_block>(
             src0_d, src1_d, (block_pq2_0m*)dst->data,
             ne00, ne01, ne02, ne03,
@@ -341,7 +341,7 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb10, nb11, nb12,
             nb1, nb2, nb3,
             stream,
-            lo_frac, hi_frac
+            lo, hi
         );
     } else {
         GGML_ABORT("unsupported type %s", ggml_type_name(dst->type));

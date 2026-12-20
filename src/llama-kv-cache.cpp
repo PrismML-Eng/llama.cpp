@@ -1521,6 +1521,16 @@ ggml_tensor * llama_kv_cache::get_v(ggml_context * ctx, int32_t il, uint32_t n_k
             ggml_row_size(v->type, kv_size*n_embd_v_gqa)*sinfo.s0);
 }
 
+// pass the outlier-aware (robust) PQ2_0M quantization range to the backend via op params
+// (only when the cache type is PQ2_0M)
+static void set_pq2_0m_op_params(ggml_tensor * result, const ggml_tensor * cache, float lo, float hi) {
+    if (cache->type != GGML_TYPE_PQ2_0M) {
+        return;
+    }
+    ((float *) result->op_params)[0] = lo;
+    ((float *) result->op_params)[1] = hi;
+}
+
 ggml_tensor * llama_kv_cache::cpy_k(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * k_idxs, int32_t il, const slot_info & sinfo) const {
     GGML_UNUSED(sinfo);
 
@@ -1565,7 +1575,9 @@ ggml_tensor * llama_kv_cache::cpy_k(ggml_context * ctx, ggml_tensor * k_cur, ggm
     }
 
     // store the current K values into the cache
-    return ggml_set_rows(ctx, k, k_cur, k_idxs);
+    ggml_tensor * result = ggml_set_rows(ctx, k, k_cur, k_idxs);
+    set_pq2_0m_op_params(result, k, kv_pq2_0m_lo, kv_pq2_0m_hi);
+    return result;
 }
 
 ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * v_idxs, int32_t il, const slot_info & sinfo) const {
@@ -1600,7 +1612,9 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
             v = ggml_reshape_2d(ctx, v, n_embd_gqa, kv_size*n_stream);
         }
 
-        return ggml_set_rows(ctx, v, v_cur, v_idxs);
+        ggml_tensor * result = ggml_set_rows(ctx, v, v_cur, v_idxs);
+        set_pq2_0m_op_params(result, v, kv_pq2_0m_lo, kv_pq2_0m_hi);
+        return result;
     }
 
     if (ggml_row_size(v_cur->type, n_embd_gqa) == v_cur->nb[2]) {
@@ -1621,7 +1635,14 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
 
     v_cur = ggml_reshape_2d(ctx, v_cur, 1, ggml_nelements(v_cur));
 
-    return ggml_set_rows(ctx, v_view, v_cur, v_idxs);
+    ggml_tensor * result = ggml_set_rows(ctx, v_view, v_cur, v_idxs);
+    set_pq2_0m_op_params(result, v_view, kv_pq2_0m_lo, kv_pq2_0m_hi);
+    return result;
+}
+
+void llama_kv_cache::set_pq2_0m_range(float lo, float hi) {
+    kv_pq2_0m_lo = lo;
+    kv_pq2_0m_hi = hi;
 }
 
 bool llama_kv_cache::load_kv_mean_center(const char * path, bool require_q4_0) {

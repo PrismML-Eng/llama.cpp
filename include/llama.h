@@ -411,6 +411,13 @@ extern "C" {
         // which softmax is invariant to). currently only supported when type_k == GGML_TYPE_Q4_0.
         // see tools/kv-mean-center to generate this file and docs/kv-mean-center.md for details.
         const char * path_kv_mean_center;
+        // outlier-aware (robust) range for the PQ2_0M KV cache quantization (percentiles):
+        // the block range [vmin, vmax] is replaced by the [lo, hi] percentile of the row,
+        // so extreme values don't dominate the scale. -1 = unset (falls back to the
+        // LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI env vars, then to the defaults 0.02/0.98).
+        // only takes effect when type_k/type_v == GGML_TYPE_PQ2_0M
+        float kv_pq2_0m_lo;
+        float kv_pq2_0m_hi;
         size_t moe_cache_size; // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
 
         // Abort callback

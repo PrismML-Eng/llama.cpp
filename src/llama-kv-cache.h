@@ -224,6 +224,11 @@ public:
     // returns false (and logs an error) on failure; the cache is left with centering disabled.
     bool load_kv_mean_center(const char * path, bool require_q4_0 = true);
 
+    // set the outlier-aware (robust) quantization range for the PQ2_0M cache (percentiles):
+    // the range is applied via op params to the set_rows ops that write the cache
+    // (cpy_k/cpy_v); only takes effect when the cache type is GGML_TYPE_PQ2_0M
+    void set_pq2_0m_range(float lo, float hi);
+
     //
     // preparation API
     //
@@ -363,6 +368,11 @@ private:
     std::vector<ggml_tensor *> k_bar;
     std::vector<ggml_context_ptr> k_bar_ctxs;
     std::vector<ggml_backend_buffer_ptr> k_bar_bufs;
+
+    // outlier-aware (robust) quantization range for the PQ2_0M cache (percentiles),
+    // applied via op params to the set_rows ops that write the cache
+    float kv_pq2_0m_lo = 0.02f;
+    float kv_pq2_0m_hi = 0.98f;
 
     size_t total_size() const;
 
