@@ -45,6 +45,8 @@ jobs:
           fetch-depth: 0
 
       - name: ccache
+        # Homebrew builds LLVM from source to install ccache on macos-15-intel.
+        if: matrix.arch != 'x64'
         uses: ggml-org/ccache-action@v1.2.21
         with:
           key: macOS-latest-${{ matrix.arch }}
