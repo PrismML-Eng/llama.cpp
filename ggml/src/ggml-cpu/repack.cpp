@@ -4258,9 +4258,7 @@ static int repack_pq2_0_to_pq2_0_4_bl(struct ggml_tensor *       t,
     return 0;
 }
 
-// PTQ1_0 -> PQ2_0, one block, lossless: the same trits t in {-1, 0, +1} (2-bit code t + 1) and the same fp16
-// scale, so the dequantized weights are identical. Trit order follows dequantize_row_ptq1_0: qs bytes in stages
-// of 16 and 8 (5 trits each, trit n of every byte of the stage before trit n + 1), then qh (4 trits each).
+// same weight order as dequantize_row_ptq1_0
 static void ptq1_0_to_pq2_0_block(const block_ptq1_0 * GGML_RESTRICT in, block_pq2_0 * GGML_RESTRICT out) {
     static const uint8_t pow3[5] = {1, 3, 9, 27, 81};
     memset(out->qs, 0, sizeof(out->qs));
@@ -4291,8 +4289,6 @@ static void ptq1_0_to_pq2_0_block(const block_ptq1_0 * GGML_RESTRICT in, block_p
     GGML_ASSERT(j == QK_PTQ1_0);
 }
 
-// PTQ1_0 rows repacked into the PQ2_0 x4 layout (issue #324): the PTQ1_0 file then runs on the PQ2_0 GEMV/GEMM
-// kernels. Repacked bytes per row: ggml_row_size(GGML_TYPE_PQ2_0, ne0) (34 per 128 weights, against 28 in the file).
 static int repack_ptq1_0_to_pq2_0_4_bl(struct ggml_tensor *       t,
                                        int                        interleave_block,
                                        const void * GGML_RESTRICT data,
@@ -4880,7 +4876,6 @@ template <> void gemv<block_pq2_0, 8, 4, GGML_TYPE_Q8_K>(int n, float * s, size_
     ggml_gemv_pq2_0_4x8_q8_K(n, s, bs, vx, vy, nr, nc);
 }
 
-// PTQ1_0 repacked to PQ2_0 x4 (repack_ptq1_0_to_pq2_0_4_bl): the PQ2_0 kernels
 template <> void gemv<block_ptq1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
     ggml_gemv_pq2_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
 }
@@ -5110,7 +5105,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         const int64_t i1 = i11;
         const int64_t i2 = i12;
 
-        // PTQ1_0 is held repacked as PQ2_0 x4: rows are ggml_row_size(PQ2_0, ne00) bytes apart, not nb01
+        // repacked PTQ1_0 rows have the PQ2_0 row size, not nb01
         const size_t row_stride = std::is_same<BLOC_TYPE, block_ptq1_0>::value ? ggml_row_size(GGML_TYPE_PQ2_0, ne00) : nb01;
         const size_t mat_stride = std::is_same<BLOC_TYPE, block_ptq1_0>::value ? row_stride * ne01 : nb02;
 
@@ -5412,12 +5407,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 
 }  // namespace ggml::cpu::repack
 
-// GGML_CPU_REPACK_PTQ1_0=0 in the environment keeps PTQ1_0 on its vec_dot path (A/B and exactness checks)
-static bool ggml_cpu_repack_ptq1_0_enabled(void) {
-    static const bool on = [] { const char * e = getenv("GGML_CPU_REPACK_PTQ1_0"); return !(e && e[0] == '0'); }();
-    return on;
-}
-
 static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
     // instance for Q1_0
     static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;
@@ -5460,7 +5449,7 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
     // instance for PQ2_0
     static const ggml::cpu::repack::tensor_traits<block_pq2_0, 8, 4, GGML_TYPE_Q8_0> pq2_0_4x8_q8_0;
     static const ggml::cpu::repack::tensor_traits<block_pq2_0, 8, 4, GGML_TYPE_Q8_K> pq2_0_4x8_q8_K;
-    // instance for PTQ1_0 (repacked to the PQ2_0 x4 layout, PQ2_0 kernels)
+    // instance for PTQ1_0 (PQ2_0 layout)
     static const ggml::cpu::repack::tensor_traits<block_ptq1_0, 8, 4, GGML_TYPE_Q8_0> ptq1_0_4x8_q8_0;
     static const ggml::cpu::repack::tensor_traits<block_ptq1_0, 8, 4, GGML_TYPE_Q8_K> ptq1_0_4x8_q8_K;
 
@@ -5665,8 +5654,8 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
             }
         }
 #endif
-    } else if (cur->type == GGML_TYPE_PTQ1_0 && ggml_cpu_repack_ptq1_0_enabled() && cur->ne[2] == 1 && cur->ne[3] == 1) {
-        // issue #324: the PQ2_0 x4 kernels on a lossless repack of the PTQ1_0 trits (same conditions as PQ2_0)
+    } else if (cur->type == GGML_TYPE_PTQ1_0 && cur->ne[2] == 1 && cur->ne[3] == 1) {
+        // 2D only: forward_mul_mat_id uses nb01 and does not handle the repacked row size
         if (ggml_cpu_has_avx512() && ggml_cpu_has_avx512_vnni()) {
             if (cur->ne[0] % QK_PQ2_0 == 0 && cur->ne[1] % 4 == 0) {
                 return &ptq1_0_4x8_q8_0;
@@ -5757,7 +5746,7 @@ static size_t ggml_backend_cpu_repack_buffer_type_get_alignment(ggml_backend_buf
     GGML_UNUSED(buft);
 }
 
-// a PTQ1_0 tensor that is repacked takes the PQ2_0 size (34 bytes per 128 weights instead of 28)
+// repacked PTQ1_0 tensors need the PQ2_0 size
 static size_t ggml_backend_cpu_repack_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const struct ggml_tensor * tensor) {
     if (tensor->type == GGML_TYPE_PTQ1_0 && ggml_repack_get_optimal_repack_type(tensor) != nullptr) {
         return ggml_row_size(GGML_TYPE_PQ2_0, tensor->ne[0]) * ggml_nrows(tensor);
