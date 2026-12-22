@@ -288,9 +288,7 @@ bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos
                 const llama_pos rollback = cell.pos - (p0 - 1);
                 // pending rollback is single-use
                 const bool pending = rs_idx[seq_id] != 0;
-                // the replay rollback is bounded by the pending tokens of the last ubatch, the snapshots by n_rs_seq
-                const llama_pos rollback_max = rs_replay ? (llama_pos) cell.rs_max : (llama_pos) n_rs_seq;
-                if (!pending && rollback >= 1 && rollback <= rollback_max) {
+                if (!pending && rollback >= 1 && rollback <= (llama_pos) cell.rs_max) {
                     if (rs_replay) {
                         // the next ubatch replays only the kept pending tokens
                         cell.rs_pend -= rollback;
