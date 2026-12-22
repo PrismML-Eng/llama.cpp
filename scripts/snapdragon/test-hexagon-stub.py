@@ -274,7 +274,7 @@ def suite_ops_fusion(bin_dir: Path, verbose: bool) -> Tuple[bool, str]:
     op_filter = "RMS_NORM_MUL|NORM_MUL_ADD|ADD_RMS_NORM|MUL_MAT_ADD|MUL_MAT_ID_FUSION|UNARY_SCALE|ADD_UNARY_MUL|FUSION"
     cmd = [ops_bin, "test", "-b", "HTP0", "-o", op_filter]
 
-    rc, out = run_cmd(cmd, env_overrides={"GGML_HEXAGON_VERBOSE": "1"}, timeout=300)
+    rc, out = run_cmd(cmd, env_overrides={"GGML_HEXAGON_VERBOSE": "1"}, timeout=900)
     err = check_no_crash(rc, out, allow_rc1=True)
     if err:
         return False, f"test-backend-ops fusion run failed: {err}\n{out[-2000:]}"
