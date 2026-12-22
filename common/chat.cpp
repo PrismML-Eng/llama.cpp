@@ -2157,6 +2157,15 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
     }
     mapper->from_ast(active_ctx.ast, result);
 
+    // The parser accepts malformed UTF-8 and records where it was. Do not repair it inside a tool call.
+    active_ctx.ast.visit(result, [&](const common_peg_ast_node & node) {
+        if (!node.invalid_utf8.empty() && node.tag.rfind(common_chat_peg_builder::TOOL, 0) == 0) {
+            LOG_WRN("%s: malformed UTF-8 inside %s tool call\n", __func__, common_chat_format_name(params.format));
+            throw std::runtime_error(std::string("The model produced output that does not match the expected ") +
+                                     common_chat_format_name(params.format) + " format");
+        }
+    });
+
     if (recovered_malformed_utf8) {
         // Recovery must not turn a corrupted tool call into an executable one:
         // malformed bytes inside a tool call surface as U+FFFD in its fields.
