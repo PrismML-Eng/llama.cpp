@@ -11,6 +11,7 @@
 //
 // PASS requires every sequence -- including the untouched ones -- to emit
 // exactly the reference token stream.
+#include "common.h"
 #include "llama.h"
 
 #include <cstdio>
@@ -115,42 +116,31 @@ int main(int argc, char ** argv) {
         }
         llama_memory_t mem = llama_get_memory(ctx);
 
-        llama_batch      batch = llama_batch_init(512, 0, n_seqs);
+        common_batch     batch(ctx);
         std::vector<int> npos(n_seqs, 0);
 
         auto submit = [&](const std::vector<std::pair<int, llama_token>> & items) -> bool {
-            batch.n_tokens = 0;
+            batch.clear();
             for (auto & it : items) {
-                const int s        = it.first;
-                const int i        = batch.n_tokens;
-                batch.token[i]     = it.second;
-                batch.pos[i]       = npos[s];
-                batch.n_seq_id[i]  = 1;
-                batch.seq_id[i][0] = s;
-                batch.logits[i]    = 1;
-                batch.n_tokens++;
+                const int s = it.first;
+                batch.add(it.second, npos[s], s, true);
                 npos[s]++;
             }
-            return llama_decode(ctx, batch) == 0;
+            return llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
         };
 
         // prompts: one sequence at a time (each is a multi-token ubatch)
         for (int s = 0; s < n_seqs; s++) {
-            batch.n_tokens = 0;
+            batch.clear();
             for (size_t k = 0; k < ptoks[s].size(); k++) {
-                batch.token[batch.n_tokens]     = ptoks[s][k];
-                batch.pos[batch.n_tokens]       = npos[s];
-                batch.n_seq_id[batch.n_tokens]  = 1;
-                batch.seq_id[batch.n_tokens][0] = s;
-                batch.logits[batch.n_tokens]    = (k + 1 == ptoks[s].size());
-                batch.n_tokens++;
+                batch.add(ptoks[s][k], npos[s], s, k + 1 == ptoks[s].size());
                 npos[s]++;
             }
-            if (llama_decode(ctx, batch)) {
+            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
                 fprintf(stderr, "decode(prompt %d) failed\n", s);
                 return false;
             }
-            out[s].push_back(greedy_ith(ctx, vocab, batch.n_tokens - 1));
+            out[s].push_back(greedy_ith(ctx, vocab, batch.size() - 1));
         }
 
         int since = 0;
@@ -200,7 +190,6 @@ int main(int argc, char ** argv) {
             }
         }
 
-        llama_batch_free(batch);
         llama_free(ctx);
         return true;
     };
