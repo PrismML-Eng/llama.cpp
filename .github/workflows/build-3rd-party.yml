@@ -32,7 +32,7 @@ env:
 
 jobs:
   ubuntu-26-llguidance:
-    runs-on: hf-jobs-cpu-performance
+    runs-on: ubuntu-26.04
 
     steps:
       - name: Clone

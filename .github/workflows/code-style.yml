@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   model-naming:
-    runs-on: hf-jobs-cpu-upgrade:ubuntu26_04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v6
       - name: Set up Python

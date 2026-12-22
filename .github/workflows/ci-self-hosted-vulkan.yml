@@ -49,6 +49,7 @@ env:
 
 jobs:
   gpu-vulkan-nvidia-cm:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, gb10]
     container: "ubuntu:26.04"
 
@@ -94,6 +95,7 @@ jobs:
           save: true
 
   gpu-vulkan-nvidia-cm2:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, gb10]
     container: "ubuntu:26.04"
 
@@ -139,6 +141,7 @@ jobs:
           save: true
 
   gpu-vulkan-apple:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, macOS, ARM64]
 
     steps:
@@ -153,6 +156,7 @@ jobs:
           GG_BUILD_VULKAN=1 bash ./ci/run.sh ~/results/llama.cpp/$RUNNER_NAME ~/mnt/llama.cpp
 
   gpu-vulkan-intel-linux:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, Intel]
 
     steps:
@@ -169,6 +173,7 @@ jobs:
           GG_BUILD_VULKAN=1 bash ./ci/run.sh ~/results/llama.cpp ~/mnt/llama.cpp
 
   gpu-vulkan-intel-windows:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Windows, X64, Intel]
 
     steps:

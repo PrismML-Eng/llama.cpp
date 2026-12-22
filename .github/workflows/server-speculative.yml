@@ -57,6 +57,7 @@ concurrency:
 
 jobs:
   server-speculative:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, gb10, perf]
     container: "nvidia/cuda:13.4.3-devel-ubuntu26.04"
     timeout-minutes: 60

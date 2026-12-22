@@ -49,6 +49,7 @@ env:
 
 jobs:
   gpu-openvino-low-perf:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, OpenVINO, PTL]
     timeout-minutes: 120
 

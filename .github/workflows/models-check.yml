@@ -52,6 +52,7 @@ env:
 
 jobs:
   cuda:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: "hf-jobs-t4-medium:cuda13"
 
     steps:
@@ -123,6 +124,7 @@ jobs:
           GGML_CUDA_DEVICES=4 ./build/bin/test-llama-archs -s 1
 
   metal:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, macOS, ARM64]
 
     steps:
@@ -168,6 +170,7 @@ jobs:
           GGML_METAL_DEVICES=4 ./build/bin/test-llama-archs -s 1
 
   rocm:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, gfx1201, 1accel]
     container: "rocm/dev-ubuntu-24.04:7.2.4-complete"
 
@@ -241,6 +244,7 @@ jobs:
           GGML_CUDA_DEVICES=4 ./build/bin/test-llama-archs -s 1
 
   vulkan-nvidia:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: "hf-jobs-t4-small:ubuntu26_04"
 
     steps:
@@ -386,6 +390,7 @@ jobs:
         run: tail -n 200 rpc-server.log
 
   vulkan-amd:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, gfx1201, 1accel]
     container: "ubuntu:26.04"
 
@@ -454,6 +459,7 @@ jobs:
           ./build/bin/test-llama-archs -s 1
 
   webgpu-nvidia:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: "hf-jobs-t4-small:ubuntu26_04"
 
     steps:

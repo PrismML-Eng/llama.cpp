@@ -49,6 +49,7 @@ env:
 
 jobs:
   gpu-cuda:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, gb10]
     container: "nvidia/cuda:13.5.0-devel-ubuntu26.04"
 
@@ -111,6 +112,7 @@ jobs:
             disable_hip_graphs: true
 
     name: gpu-rocm (${{ matrix.gpu }})
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
 

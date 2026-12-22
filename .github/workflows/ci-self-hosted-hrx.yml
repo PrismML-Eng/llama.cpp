@@ -60,6 +60,7 @@ jobs:
             runner: [self-hosted, Linux, radeon-r9700, devlab-dispatch]
 
     name: gpu-hrx (${{ matrix.gpu }})
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
 

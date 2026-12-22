@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   flake8-lint:
-    runs-on: hf-jobs-cpu-upgrade:ubuntu26_04
+    runs-on: ubuntu-26.04
     name: Lint
     steps:
       - name: Check out source repository

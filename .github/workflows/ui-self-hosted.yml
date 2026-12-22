@@ -61,6 +61,7 @@ concurrency:
 jobs:
   ui-build:
     name: Build static output
+    if: github.repository == 'ggml-org/llama.cpp'
     uses: ./.github/workflows/ui-build-self-hosted.yml
     permissions:
       actions: write
@@ -69,6 +70,7 @@ jobs:
   ui-checks:
     name: Checks
     needs: ui-build
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, PLAYWRIGHT]
     continue-on-error: true
     steps:
@@ -112,6 +114,7 @@ jobs:
   e2e-tests:
     name: E2E Tests
     needs: ui-build
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, PLAYWRIGHT]
     steps:
       - name: Checkout code

@@ -47,7 +47,7 @@ jobs:
         - sanitizer: THREAD
         - sanitizer: UNDEFINED
 
-    runs-on: hf-jobs-cpu-performance
+    runs-on: ubuntu-26.04
 
     steps:
       - name: Clone

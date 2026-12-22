@@ -32,6 +32,7 @@ concurrency:
 
 jobs:
   ubuntu-26-virtgpu:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, gb10]
     container: "ubuntu:26.04"
 

@@ -46,6 +46,7 @@ env:
 
 jobs:
   cpu-x64-high-perf:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, strix-halo, devlab-dispatch]
 
     steps:
@@ -90,6 +91,7 @@ jobs:
           save: true
 
   cpu-arm64-high-perf-graviton4:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: ah-ubuntu_24_04-c8g_8x
 
     steps:

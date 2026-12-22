@@ -48,6 +48,7 @@ jobs:
     strategy:
       matrix:
         rocm_version: ['7.2.4']
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, devlab-dispatch]
     container: rocm/dev-ubuntu-22.04:${{ matrix.rocm_version }}
     env:

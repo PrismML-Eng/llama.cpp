@@ -49,6 +49,7 @@ env:
 
 jobs:
   ubuntu-webgpu:
+    if: github.repository == 'ggml-org/llama.cpp'
     runs-on: [self-hosted, Linux, gb10]
     container: "ubuntu:26.04"
 

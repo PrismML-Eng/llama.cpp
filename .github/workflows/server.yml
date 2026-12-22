@@ -59,7 +59,7 @@ concurrency:
 
 jobs:
   ubuntu:
-    runs-on: hf-jobs-cpu-performance
+    runs-on: ubuntu-26.04
 
     steps:
       - name: Dependencies
