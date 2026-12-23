@@ -529,6 +529,23 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ptq1_sn(g
     return res;
 }
 
+// PTQ1_0 verify, 2..4 columns (kernel_mul_mv_ptq1_0_f32_snc): the trit table, then the per-simdgroup sums
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ptq1_snc(ggml_metal_library_t lib, int nr0, int nc, int nsg) {
+    char base[256];
+    char name[256];
+    snprintf(base, 256, "kernel_mul_mv_ptq1_0_f32_sn_c%d_r%d", nc, nr0);
+    snprintf(name, 256, "%s", base);
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+    res.nr0  = nr0;
+    res.nr1  = nc;
+    res.nsg  = nsg;
+    res.smem = 256*sizeof(uint16_t) + (size_t) nr0*nc*nsg*sizeof(float);
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_pq2_extc(ggml_metal_library_t lib, int nr1, int nrl, int nsg) {
     char base[256];
     char name[256];
