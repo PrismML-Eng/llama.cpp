@@ -224,8 +224,18 @@ static bool ggml_metal_conv_fold_detect(ggml_metal_op_t ctx, int idx) {
     }
     const ggml_tensor * cpy = nullptr;
     const ggml_tensor * ssm = nullptr;
-    for (int j = idx + 1; j < ctx->n_nodes() && (!cpy || !ssm); ++j) {
+    // scan to the end of the graph: a reader of the window after SSM_CONV (Inkling 2's input-dependent taps) would also see an unwritten CONCAT
+    for (int j = idx + 1; j < ctx->n_nodes(); ++j) {
         const ggml_tensor * n = ctx->node(j);
+        if (cpy && ssm) {
+            for (int k = 0; k < GGML_MAX_SRC; ++k) {
+                const ggml_tensor * s = n->src[k];
+                if (s && (s == cat || s->view_src == cat)) {
+                    return false;
+                }
+            }
+            continue;
+        }
         if (!cpy && n->op == GGML_OP_CPY && n->src[0] && n->src[0]->view_src == cat) {
             const ggml_tensor * v = n->src[0];
             if (v->type != GGML_TYPE_F32 || v->view_offs != sizeof(float) || v->ne[0] != 3 || v->ne[1] != cat->ne[1] ||
