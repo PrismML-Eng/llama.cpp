@@ -314,6 +314,17 @@ static double nmse(const float * a, const float * b, size_t n) {
     return mse_a_b / mse_a_0;
 }
 
+// mean of the squared values of a tensor
+static double mean_square(const ggml_tensor * t) {
+    const std::vector<float> v = tensor_to_float(t);
+
+    double sum = 0.0;
+    for (float x : v) {
+        sum += (double) x * x;
+    }
+    return v.empty() ? 0.0 : sum / v.size();
+}
+
 // difference between 2 sets (Jaccard distance, 0 - no difference, 1 - no overlap)
 template <typename T>
 static double jdst(const T * a, const T * b, size_t n) {
@@ -5932,12 +5943,35 @@ struct test_mul_mat : public test_case {
     const int64_t m_v; // rows of a in memory, the batches of a are strided for m_v > m, no view for m_v == 0
     const int64_t pad; // bytes after the m_v rows of each batch of a, so nb[2] of a is not a multiple of nb[1]
 
+    // operands of the matrix multiplication, for err()
+    ggml_tensor * mm_a = nullptr;
+    ggml_tensor * mm_b = nullptr;
+
     std::string vars() override {
         return VARS_TO_STR13(type_a, type_b, m, n, k, bs, nr, per, k_v, o, src_overlap, m_v, pad);
     }
 
     double max_nmse_err() override {
         return 5e-4;
+    }
+
+    // NMSE divides by the energy of the outputs. With only a few outputs that energy can be close to zero
+    // by chance, and the usual rounding difference between backends then reads as a large error. Below 16
+    // outputs, divide by at least the energy the outputs have on average: k times the mean squares of the
+    // operands.
+    double err(const float * a, const float * b, size_t n) override {
+        if (n >= 16 || mm_a == nullptr || mm_b == nullptr) {
+            return test_case::err(a, b, n);
+        }
+        const double expected = (double) n * k * mean_square(mm_a) * mean_square(mm_b);
+
+        double mse_a_b = 0.0;
+        double mse_a_0 = 0.0;
+        for (size_t i = 0; i < n; i++) {
+            mse_a_b += (double) (a[i] - b[i]) * (a[i] - b[i]);
+            mse_a_0 += (double) a[i] * a[i];
+        }
+        return mse_a_b / std::max(mse_a_0, expected);
     }
 
     double max_nmse_err(ggml_backend_t backend) override {
@@ -6038,6 +6072,9 @@ struct test_mul_mat : public test_case {
             ggml_set_name(a, "a");
             ggml_set_name(b, "b");
         }
+
+        mm_a = a;
+        mm_b = b;
 
         ggml_tensor * out = ggml_mul_mat(ctx, a, b);
         ggml_set_name(out, "out");
