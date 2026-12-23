@@ -609,6 +609,36 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     }
 #endif
 
+    // sm_80: MMQ saturates earlier than cuBLAS.
+    if (cc == GGML_CUDA_CC_AMPERE && n_experts == 0) {
+        switch (type) {
+            // the cutoffs were not measured for these, they keep MMQ at every batch as on other Turing+ GPUs
+            case GGML_TYPE_PQ1_0:
+            case GGML_TYPE_PQ2_0:
+                break;
+            case GGML_TYPE_IQ2_XS:
+            case GGML_TYPE_IQ2_S:
+            case GGML_TYPE_TQ1_0:
+                return ne11 < 192;
+            case GGML_TYPE_Q1_0:
+                return ne11 < 512;
+            case GGML_TYPE_Q2_0:
+            case GGML_TYPE_Q4_0:
+            case GGML_TYPE_Q4_1:
+            case GGML_TYPE_Q5_0:
+            case GGML_TYPE_Q5_1:
+            case GGML_TYPE_Q3_K:
+            case GGML_TYPE_Q4_K:
+            case GGML_TYPE_IQ1_S:
+            case GGML_TYPE_IQ4_XS:
+            case GGML_TYPE_IQ4_NL:
+            case GGML_TYPE_TQ2_0:
+                return ne11 < 384;
+            default:
+                return ne11 < 256;
+        }
+    }
+
     if (turing_mma_available(cc)) {
         return true;
     }
