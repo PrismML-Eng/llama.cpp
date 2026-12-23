@@ -36,8 +36,11 @@ class LogReader:
 
 
 @pytest.fixture(autouse=True)
-def create_server():
+def create_server(monkeypatch):
     global server
+    # prism: KV row lists for a unified cache are opt-in (they change the flash attention reduction order of existing
+    # models), and prompt sharing between slots needs them
+    monkeypatch.setenv("LLAMA_KV_ROWS_UNIFIED", "1")
     server = ServerPreset.tinyllama2()
     server.n_gpu_layer = 0
     server.no_op_offload = True
