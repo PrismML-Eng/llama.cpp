@@ -2970,6 +2970,35 @@ bool ggml_cuda_try_gdn_conv_fused(ggml_backend_cuda_context & ctx, const ggml_cg
     return true;
 }
 
+// graph_optimize, at the SILU of a CONCAT -> SSM_CONV -> SILU -> L2_NORM chain: the fused launch writes the L2_NORM
+// output while it reads the new tokens, so keep them allocated until the L2_NORM. Otherwise the allocator may give
+// the L2_NORM their memory and the match falls back to the unfused chain. The same deps for every ubatch size.
+static void ggml_cuda_gdn_conv_add_alloc_deps(const ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph,
+                                              int silu_idx, ggml_backend_graph_optimize_params * params) {
+    if (silu_idx < 1 || !ggml_cuda_gdn_fusion_enabled() ||
+            !GGML_CUDA_CC_IS_NVIDIA(ggml_cuda_info().devices[cuda_ctx->device].cc)) {
+        return;
+    }
+    const ggml_tensor * silu = cgraph->nodes[silu_idx];
+    const ggml_tensor * conv = cgraph->nodes[silu_idx - 1];
+    if (silu->op != GGML_OP_UNARY || ggml_get_unary_op(silu) != GGML_UNARY_OP_SILU || silu->src[0] != conv ||
+            conv->op != GGML_OP_SSM_CONV || conv->src[0]->op != GGML_OP_CONCAT || conv->src[0]->src[1] == nullptr) {
+        return;
+    }
+    int i_l2 = silu_idx + 1;
+    while (i_l2 < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[i_l2])) {
+        ++i_l2;
+    }
+    if (i_l2 >= cgraph->n_nodes) {
+        return;
+    }
+    ggml_tensor * l2 = cgraph->nodes[i_l2];
+    if (l2->op != GGML_OP_L2_NORM || l2->src[0]->op != GGML_OP_VIEW || l2->src[0]->view_src != silu) {
+        return;
+    }
+    params->add_alloc_dep(params->user_data, conv->src[0]->src[1], l2);
+}
+
 // GET_ROWS and let the kernel index the cache row directly. Single-sequence only: with several
 // sequences a gathered row may alias a row another sequence writes in the same op.
 // GGML_CUDA_GDN_GATHER_FUSION=0 disables it. The registration lives in the evaluating context
@@ -4578,6 +4607,7 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
     for (int i = 0; i < cgraph->n_nodes; ++i) {
         ggml_cuda_gather_ssm_conv_state(cgraph, i, params);
         ggml_cuda_gather_gdn_prologue(cgraph, i, params);
+        ggml_cuda_gdn_conv_add_alloc_deps(cuda_ctx, cgraph, i, params);
     }
     for (int i = 0; i + 5 < cgraph->n_nodes; ++i) {
         if (cgraph->nodes[i]->op != GGML_OP_MUL_MAT_ID) {
