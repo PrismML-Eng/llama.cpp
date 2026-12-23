@@ -234,9 +234,9 @@ int ggml_cuda_get_device();
 #define FAST_FP16_AVAILABLE
 #endif // defined(FP16_AVAILABLE) && __CUDA_ARCH__ != 610
 
-#if defined(GGML_USE_HIP) && defined(CDNA) && !defined(GGML_HIP_NO_MMQ_MFMA)
+#if defined(GGML_USE_HIP) && defined(CDNA)
 #define AMD_MFMA_AVAILABLE
-#endif // defined(GGML_USE_HIP) && defined(CDNA) && !defined(GGML_HIP_NO_MMQ_MFMA)
+#endif // defined(GGML_USE_HIP) && defined(CDNA)
 
 #if defined(GGML_USE_HIP) && (defined(RDNA4) || defined(RDNA4_M))
 #define AMD_WMMA_128B_AVAILABLE
@@ -296,8 +296,7 @@ static constexpr __device__ int ggml_cuda_get_max_cpy_bytes() {
 #endif // defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
 }
 
-[[noreturn]]
-static __device__ void no_device_code(
+static __device__ int no_device_code(
     const char * file_name, const int line, const char * function_name, const int arch, const char * arch_list) {
 
 #if defined(GGML_USE_HIP)
@@ -311,6 +310,8 @@ static __device__ void no_device_code(
     __trap();
 
     GGML_UNUSED(no_device_code); // suppress unused function warning
+
+    return 0;
 }
 
 #ifdef __CUDA_ARCH__

@@ -400,6 +400,7 @@ struct server_chat_params {
     std::string              reasoning_effort_fallback; // --reasoning-effort-fallback
     int                      reasoning_max_tokens_floor = 0; // --reasoning-max-tokens-floor (0 = off)
     std::string json_schema;
+    bool prompt_hints = true;
 };
 
 // used by /completions endpoint
@@ -589,6 +590,9 @@ struct server_metrics {
 
     uint64_t n_decode     = 0;
     uint64_t n_busy_slots = 0;
+
+    uint64_t n_kv_preempted        = 0; // Requests paused because the KV cache was full
+    uint64_t n_kv_preempted_tokens = 0; // Tokens whose KV cells were freed by it and must be recomputed
 
     uint64_t n_draft_tokens      = 0; // Total draft tokens generated
     uint64_t n_draft_accepted    = 0; // Draft tokens actually accepted

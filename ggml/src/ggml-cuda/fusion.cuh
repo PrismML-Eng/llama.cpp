@@ -66,3 +66,6 @@ struct ggml_cuda_tail_verify_entry {
     int64_t ne0_pad = 0; int64_t nrows = 0;
 };
 std::map<const ggml_tensor *, ggml_cuda_tail_verify_entry> & ggml_cuda_tail_verify_pending();
+
+// move MUL_MATs on one src1 together for MMVQ groups, return whether groups exist (called from graph_optimize)
+bool ggml_cuda_fusion_reorder_mul_mat_vec_q(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph);

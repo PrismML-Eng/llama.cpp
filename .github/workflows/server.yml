@@ -112,7 +112,7 @@ jobs:
             -DLLAMA_BUILD_UI=ON \
             -DLLAMA_USE_PREBUILT_UI=OFF \
             -DGGML_SCHED_NO_REALLOC=ON
-          cmake --build build --config Release -j $(nproc) --target llama-server
+          cmake --build build --config Release -j $(nproc) --target llama-server llama-app
 
       - name: ccache-buckets-save
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
@@ -216,7 +216,7 @@ jobs:
             -DGGML_SCHED_NO_REALLOC=ON ^
             -DGGML_OPENMP_FETCH=ON
           set /A NINJA_JOBS=%NUMBER_OF_PROCESSORS%-1
-          cmake --build build --config Release -j %NINJA_JOBS% --target llama-server
+          cmake --build build --config Release -j %NINJA_JOBS% --target llama-server llama-app
 
       - name: Python setup
         id: setup_python

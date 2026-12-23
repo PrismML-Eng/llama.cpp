@@ -41,7 +41,10 @@ public:
                             /* layer filters */
     const layer_filter_cb & filter_attn = nullptr,
     const layer_filter_cb & filter_recr = nullptr,
-                 uint32_t   n_kv_vram_cells = 0); // tiered KV for the attention layers (see llama_context_params)
+                 uint32_t   n_kv_vram_cells = 0, // tiered KV for the attention layers (see llama_context_params)
+                            /* K/V of the sparse attention layers in a mapped file in this dir */
+               const char * attn_mmap_dir = nullptr,
+    const layer_filter_cb & filter_attn_mmap = nullptr);
 
     ~llama_memory_hybrid() = default;
 
@@ -72,6 +75,8 @@ public:
     llama_pos seq_pos_max(llama_seq_id seq_id) const override;
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+
+    uint32_t n_layers_in_file() const override;
 
     // state write/load
 

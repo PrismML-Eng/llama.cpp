@@ -270,7 +270,8 @@ static void test_qwen_reasoning_schema_boundary() {
     const common_chat_template tmpl(
         "{% for message in messages %}<|im_start|>{{ message.role }}\n"
         "{{ message.content }}<|im_end|>\n{% endfor %}"
-        "{% if add_generation_prompt %}<|im_start|>assistant\n<think>\n{% endif %}",
+        "{% if add_generation_prompt %}<|im_start|>assistant\n<think>\n{% endif %}"
+        "{#- tool format, for dialect detection: <tool_call>\n<function=f>\n<parameter=p> -#}",
         "", "<|im_end|>");
     autoparser::generation_params inputs;
     inputs.messages = json::parse(R"([{"role":"user","content":"Return the current code."}])");
@@ -283,7 +284,12 @@ static void test_qwen_reasoning_schema_boundary() {
         "required":["code"],
         "additionalProperties":false
     })");
-    const auto params = common_chat_params_init_qwen3_coder(tmpl, inputs);
+    const auto dialect = common_chat_dialect_qwen3_coder(tmpl);
+    if (!dialect) {
+        fprintf(stderr, "Qwen3-Coder dialect not detected for the test template\n");
+        exit(1);
+    }
+    const auto params = dialect->init(tmpl, inputs);
     const std::string prefix = "<|im_start|>assistant\n";
     test_grammar("Qwen response schema requires completed reasoning", params.grammar,
         {
