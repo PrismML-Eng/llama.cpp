@@ -262,7 +262,7 @@ void quantize(uint dst_idx, uint src_idx)
     float vmax = -vmin;
 
     [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M; ++j) {
-        const float v = float(data_s[src_idx + j]);
+        const float v = S_TO_FLOAT(data_s[src_idx + j]);
         if (v < vmin) vmin = v;
         if (v > vmax) vmax = v;
     }
@@ -274,10 +274,10 @@ void quantize(uint dst_idx, uint src_idx)
     data_q[dst_idx].m = float16_t(vmin);
 
     [[unroll]] for (int j = 0; j < QUANT_K_PQ2_0M / 4; ++j) {
-        const uint q0 = quantize_pq2_0m((float(data_s[src_idx + 4*j    ]) - vmin) * id);
-        const uint q1 = quantize_pq2_0m((float(data_s[src_idx + 4*j + 1]) - vmin) * id);
-        const uint q2 = quantize_pq2_0m((float(data_s[src_idx + 4*j + 2]) - vmin) * id);
-        const uint q3 = quantize_pq2_0m((float(data_s[src_idx + 4*j + 3]) - vmin) * id);
+        const uint q0 = quantize_pq2_0m((S_TO_FLOAT(data_s[src_idx + 4*j    ]) - vmin) * id);
+        const uint q1 = quantize_pq2_0m((S_TO_FLOAT(data_s[src_idx + 4*j + 1]) - vmin) * id);
+        const uint q2 = quantize_pq2_0m((S_TO_FLOAT(data_s[src_idx + 4*j + 2]) - vmin) * id);
+        const uint q3 = quantize_pq2_0m((S_TO_FLOAT(data_s[src_idx + 4*j + 3]) - vmin) * id);
         data_q[dst_idx].qs[j] = uint8_t(q0 | (q1 << 2u) | (q2 << 4u) | (q3 << 6u));
     }
 }
