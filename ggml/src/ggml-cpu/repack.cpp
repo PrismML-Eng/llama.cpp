@@ -18,7 +18,10 @@
 
 #include "repack.h"
 
+#include <algorithm>
+#include <thread>
 #include <type_traits>
+#include <vector>
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Woverlength-strings"
@@ -4258,35 +4261,54 @@ static int repack_pq2_0_to_pq2_0_4_bl(struct ggml_tensor *       t,
     return 0;
 }
 
-// same weight order as dequantize_row_ptq1_0
-static void ptq1_0_to_pq2_0_block(const block_ptq1_0 * GGML_RESTRICT in, block_pq2_0 * GGML_RESTRICT out) {
-    static const uint8_t pow3[5] = {1, 3, 9, 27, 81};
-    memset(out->qs, 0, sizeof(out->qs));
-    out->d = in->d;
-    int j = 0;
-    const auto put = [&](uint8_t q, int n) {
-        const uint8_t code = (uint8_t) (((uint16_t) (uint8_t) (q * pow3[n]) * 3) >> 8);   // t + 1, in {0, 1, 2}
-        out->qs[j / 4] |= (uint8_t) (code << ((j % 4) * 2));
-        ++j;
-    };
-    static const int stages[3] = {32, 16, 8};
-    int b = 0;
-    for (int st = 0; st < 3; ++st) {
-        const int c = stages[st];
-        for (; b + c <= (int) sizeof(in->qs); b += c) {
+// spread[q] holds the PQ2_0 code (t + 1) of base-3 digit n of PTQ1_0 byte q in byte n,
+// so spread[q0] | spread[q1] << 2 | spread[q2] << 4 | spread[q3] << 6 is, in byte n,
+// the packed PQ2_0 byte for digit n of 4 adjacent input bytes
+struct ptq1_0_spread_table {
+    uint64_t spread[256];
+
+    constexpr ptq1_0_spread_table() : spread() {
+        for (int q = 0; q < 256; ++q) {
+            int p = 1;
             for (int n = 0; n < 5; ++n) {
-                for (int m = 0; m < c; ++m) {
-                    put(in->qs[b + m], n);
-                }
+                const uint64_t code = ((uint16_t) (uint8_t) (q * p) * 3) >> 8;
+                spread[q] |= code << (8 * n);
+                p *= 3;
             }
         }
     }
-    for (int n = 0; n < 4; ++n) {
-        for (int h = 0; h < (int) sizeof(in->qh); ++h) {
-            put(in->qh[h], n);
+};
+
+static constexpr ptq1_0_spread_table ptq1_0_spread;
+
+// same weight order as dequantize_row_ptq1_0
+static void ptq1_0_to_pq2_0_block(const block_ptq1_0 * GGML_RESTRICT in, block_pq2_0 * GGML_RESTRICT out) {
+    static_assert(sizeof(in->qh) == 2, "PTQ1_0 qh layout");
+    const uint64_t * e = ptq1_0_spread.spread;
+    uint8_t *        o = out->qs;
+    out->d = in->d;
+
+    // each stage of len bytes gives 5 runs (one per digit) of len / 4 output bytes
+    static const int stages[3] = {32, 16, 8};
+    int b = 0;
+    for (int st = 0; st < 3; ++st) {
+        const int len = stages[st];
+        for (; b + len <= (int) sizeof(in->qs); b += len) {
+            const uint8_t * q = in->qs + b;
+            for (int m = 0; m < len; m += 4) {
+                const uint64_t v = e[q[m]] | (e[q[m + 1]] << 2) | (e[q[m + 2]] << 4) | (e[q[m + 3]] << 6);
+                for (int n = 0; n < 5; ++n) {
+                    o[n * (len / 4) + m / 4] = (uint8_t) (v >> (8 * n));
+                }
+            }
+            o += 5 * (len / 4);
         }
     }
-    GGML_ASSERT(j == QK_PTQ1_0);
+    // qh, digit-major: (h0, n), (h1, n), (h0, n + 1), (h1, n + 1) per output byte
+    const uint64_t v = e[in->qh[0]] | (e[in->qh[1]] << 2);
+    o[0] = (uint8_t) ((v & 0x0f) | ((v >> 4) & 0xf0));
+    o[1] = (uint8_t) (((v >> 16) & 0x0f) | ((v >> 20) & 0xf0));
+    GGML_ASSERT(o + 2 == out->qs + sizeof(out->qs));
 }
 
 static int repack_ptq1_0_to_pq2_0_4_bl(struct ggml_tensor *       t,
@@ -4300,7 +4322,6 @@ static int repack_ptq1_0_to_pq2_0_4_bl(struct ggml_tensor *       t,
 
     block_pq2_0x4 *      dst = (block_pq2_0x4 *) t->data;
     const block_ptq1_0 * src = (const block_ptq1_0 *) data;
-    block_pq2_0          dst_tmp[4];
     int                  nrow    = ggml_nrows(t);
     int                  nblocks = t->ne[0] / QK_PTQ1_0;
 
@@ -4310,14 +4331,38 @@ static int repack_ptq1_0_to_pq2_0_4_bl(struct ggml_tensor *       t,
         return -1;
     }
 
-    for (int b = 0; b < nrow; b += nrows_interleaved) {
-        for (int64_t x = 0; x < nblocks; x++) {
-            for (int i = 0; i < nrows_interleaved; i++) {
-                ptq1_0_to_pq2_0_block(&src[x + (int64_t) i * nblocks], &dst_tmp[i]);
+    const int ngroups = nrow / nrows_interleaved;
+    const auto convert = [&](int g0, int g1) {
+        block_pq2_0 dst_tmp[4];
+        for (int g = g0; g < g1; ++g) {
+            const block_ptq1_0 * s = src + (int64_t) g * nrows_interleaved * nblocks;
+            block_pq2_0x4 *      d = dst + (int64_t) g * nblocks;
+            for (int64_t x = 0; x < nblocks; x++) {
+                for (int i = 0; i < nrows_interleaved; i++) {
+                    ptq1_0_to_pq2_0_block(&s[x + (int64_t) i * nblocks], &dst_tmp[i]);
+                }
+                d[x] = make_block_pq2_0x4(dst_tmp, interleave_block);
             }
-            *dst++ = make_block_pq2_0x4(dst_tmp, interleave_block);
         }
-        src += nrows_interleaved * nblocks;
+    };
+
+    // this runs on the model loading thread: split large tensors over row groups,
+    // one thread per ~4M weights
+    const int64_t nweights = (int64_t) nrow * t->ne[0];
+    const int64_t nth = std::min<int64_t>({ (int64_t) std::max(1u, std::thread::hardware_concurrency()),
+                                            std::max<int64_t>(1, nweights >> 22), (int64_t) ngroups });
+    if (nth <= 1) {
+        convert(0, ngroups);
+        return 0;
+    }
+    std::vector<std::thread> workers;
+    workers.reserve(nth - 1);
+    for (int64_t i = 1; i < nth; ++i) {
+        workers.emplace_back(convert, (int) (ngroups * i / nth), (int) (ngroups * (i + 1) / nth));
+    }
+    convert(0, (int) (ngroups / nth));
+    for (auto & w : workers) {
+        w.join();
     }
     return 0;
 }
