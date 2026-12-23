@@ -3326,13 +3326,14 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
     // PTQ1_0 verify at 2..4 rows, ahead of the collapse / extc / mul_mv_ext paths: kernel_mul_mv_ptq1_0_f32_snc, the
     // 1-row sn decode extended to N columns (weights read and decoded once). Opt-in: GGML_METAL_PTQ1_SNC=1 enables it,
     // unset or 0 keeps the stock routing. GGML_METAL_PTQ1_SNC_NR0 (4, 8) / _NSG (1..8) tune it,
-    // _MAX (2..4, default 3) is the widest column count it takes.
+    // _MAX (2..4, default 2) is the widest column count it takes.
     {
         static const bool snc_on  = getenv("GGML_METAL_PTQ1_SNC") && atoi(getenv("GGML_METAL_PTQ1_SNC")) != 0;
         static const int  snc_nr0 = getenv("GGML_METAL_PTQ1_SNC_NR0") ? atoi(getenv("GGML_METAL_PTQ1_SNC_NR0")) : 0;
         static const int  snc_nsg = getenv("GGML_METAL_PTQ1_SNC_NSG") ? atoi(getenv("GGML_METAL_PTQ1_SNC_NSG")) : 0;
-        // widest column count routed here; at 4 columns the stock collapse kernel measured faster (M5 Pro)
-        static const int  snc_max = getenv("GGML_METAL_PTQ1_SNC_MAX") ? atoi(getenv("GGML_METAL_PTQ1_SNC_MAX")) : 3;
+        // widest column count routed here. Default 2: 3 columns won on M5 Pro but was mixed on M1 Max, and at
+        // 4 columns the stock collapse kernel measured faster (M5 Pro)
+        static const int  snc_max = getenv("GGML_METAL_PTQ1_SNC_MAX") ? atoi(getenv("GGML_METAL_PTQ1_SNC_MAX")) : 2;
         const ggml_tensor * s0 = op->src[0];
         const ggml_tensor * s1 = op->src[1];
         if (snc_on && s0->type == GGML_TYPE_PTQ1_0 && s1->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
