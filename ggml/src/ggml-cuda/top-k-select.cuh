@@ -23,6 +23,7 @@
 // native warp maximum, warp head merge) and 68fdfe3f (certified threshold).
 
 #include "common.cuh"
+#include "common-launch.cuh"
 
 #include <cstdint>
 

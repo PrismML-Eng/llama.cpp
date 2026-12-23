@@ -40,7 +40,6 @@ struct htp_im2col_context {
     uint32_t pe_gather_nvec;                       // vectors per gathered patch (KH == 1 blocked path)
 
     // Precomputed dimensions for worker threads
-    uint32_t N;
     uint32_t IC;
     uint32_t ID, IH, IW;
     uint32_t KD, KH, KW;
@@ -978,7 +977,6 @@ int op_im2col(struct htp_ops_context * octx) {
     ictx.pe_owb                 = kparams->owb;
     ictx.pe_wb                  = kparams->wb;
     ictx.pe_nbpr                = kparams->nbpr;
-    ictx.N                      = kparams->N;
     ictx.IC                     = kparams->IC;
     ictx.ID                     = kparams->ID;
     ictx.IH                     = kparams->IH;
@@ -1077,7 +1075,6 @@ int op_im2col_3d(struct htp_ops_context * octx) {
     ictx.pe_owb                 = kparams->owb;
     ictx.pe_wb                  = kparams->wb;
     ictx.pe_nbpr                = kparams->nbpr;
-    ictx.N                      = kparams->N;
     ictx.IC                     = kparams->IC;
     ictx.ID                     = kparams->ID;
     ictx.IH                     = kparams->IH;

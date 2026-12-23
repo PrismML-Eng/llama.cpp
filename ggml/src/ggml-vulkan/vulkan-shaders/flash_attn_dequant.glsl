@@ -37,6 +37,10 @@ layout (binding = 2) readonly buffer V_PACKED_PQ2_0M { block_pq2_0m data[]; } v_
 layout (binding = 1) readonly buffer K_PACKED_BF16 { u16vec4 data[]; } k_packed_bf16;
 layout (binding = 2) readonly buffer V_PACKED_BF16 { u16vec4 data[]; } v_packed_bf16;
 
+// packed block of 4 elements, FaBlockBytesK/V == 4
+layout (binding = 1) readonly buffer K_PACKED_F8_E4M3 { uint32_t data[]; } k_packed_f8_e4m3;
+layout (binding = 2) readonly buffer V_PACKED_F8_E4M3 { uint32_t data[]; } v_packed_f8_e4m3;
+
 // Q4_1 and Q5_1 packed32 views: aliased to the same memory as the packed16
 // views, used by the MMQ K-side hot path for fast 4-uint loads.
 layout (binding = 1) readonly buffer K_PACKED_Q4_1_P32 { block_q4_1_packed32 data[]; } k_packed_q4_1_p32;
@@ -132,6 +136,14 @@ layout (binding = 1) readonly buffer K_PACKED_Q5_1_P32 { block_q5_1_packed32 dat
     return d * FLOAT_TYPEV4(bits & 3u, (bits >> 2u) & 3u, (bits >> 4u) & 3u, bits >> 6u) + m; \
 }
 
+#if defined(FLOAT16)
+#define FA_DEQUANT4_F8_E4M3(BUF) \
+    return FLOAT_TYPEV4(e4m3_to_f16(BUF.data[a_offset + ib]));
+#else
+#define FA_DEQUANT4_F8_E4M3(BUF) \
+    return FLOAT_TYPEV4(e4m3_to_fp32(BUF.data[a_offset + ib]));
+#endif
+
 FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
     if (binding_idx == BINDING_IDX_K) {
         switch (FaTypeK) {
@@ -143,6 +155,7 @@ FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
             case GGML_TYPE_Q8_0: FA_DEQUANT4_Q8_0(k_packed_q8_0)
             case GGML_TYPE_IQ4_NL: FA_DEQUANT4_IQ4_NL(k_packed_iq4_nl)
             case GGML_TYPE_BF16: FA_DEQUANT4_BF16(k_packed_bf16)
+            case GGML_TYPE_F8_E4M3: FA_DEQUANT4_F8_E4M3(k_packed_f8_e4m3)
             case GGML_TYPE_PQ2_0M: FA_DEQUANT4_PQ2_0M(k_packed_pq2_0m)
         }
     } else {
@@ -155,6 +168,7 @@ FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
             case GGML_TYPE_Q8_0: FA_DEQUANT4_Q8_0(v_packed_q8_0)
             case GGML_TYPE_IQ4_NL: FA_DEQUANT4_IQ4_NL(v_packed_iq4_nl)
             case GGML_TYPE_BF16: FA_DEQUANT4_BF16(v_packed_bf16)
+            case GGML_TYPE_F8_E4M3: FA_DEQUANT4_F8_E4M3(v_packed_f8_e4m3)
             case GGML_TYPE_PQ2_0M: FA_DEQUANT4_PQ2_0M(v_packed_pq2_0m)
         }
     }

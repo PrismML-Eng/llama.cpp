@@ -11,6 +11,7 @@
 // Pass B only lands on the same tokens if the state restored from the snapshot
 // ring is exactly the state that produced them the first time. Any error in the
 // conv-window or SSM snapshot write shows up as a token mismatch.
+#include "common.h"
 #include "llama.h"
 
 #include <cstdio>
@@ -91,8 +92,8 @@ int main(int argc, char ** argv) {
         }
         llama_memory_t mem = llama_get_memory(ctx);
 
-        llama_batch batch = llama_batch_get_one(ptoks.data(), ptoks.size());
-        if (llama_decode(ctx, batch)) {
+        common_batch batch = common_batch_get_one(ctx, ptoks);
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
             fprintf(stderr, "decode(prompt) failed\n");
             return false;
         }
@@ -103,8 +104,8 @@ int main(int argc, char ** argv) {
             llama_token tok = greedy(ctx, vocab);
             out.push_back(tok);
 
-            batch = llama_batch_get_one(&tok, 1);
-            if (llama_decode(ctx, batch)) {
+            batch = common_batch_get_one(ctx, &tok, 1);
+            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
                 fprintf(stderr, "decode failed\n");
                 return false;
             }
@@ -116,8 +117,8 @@ int main(int argc, char ** argv) {
                 // over-generate `rewind` tokens, then throw them away
                 for (int r = 0; r < rewind; r++) {
                     llama_token t = greedy(ctx, vocab);
-                    batch         = llama_batch_get_one(&t, 1);
-                    if (llama_decode(ctx, batch)) {
+                    batch         = common_batch_get_one(ctx, &t, 1);
+                    if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
                         fprintf(stderr, "decode(draft) failed\n");
                         return false;
                     }
@@ -134,8 +135,8 @@ int main(int argc, char ** argv) {
                 }
                 n_pos = keep;
 
-                batch = llama_batch_get_one(&out.back(), 1);
-                if (llama_decode(ctx, batch)) {
+                batch = common_batch_get_one(ctx, &out.back(), 1);
+                if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
                     fprintf(stderr, "decode(replay) failed\n");
                     return false;
                 }

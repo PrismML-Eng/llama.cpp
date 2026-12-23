@@ -1,6 +1,8 @@
 #pragma once
 
 #include "common.cuh"
+#include "common-fastdiv.cuh"
+#include "common-launch.cuh"
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 

@@ -9,6 +9,11 @@
 #pragma once
 
 #include "common.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-math.cuh"
+#include "common-reduce.cuh"
+#include "mm.cuh"
 #include "unary.cuh"
 
 #define PQ2_0_MC_ROWS  4

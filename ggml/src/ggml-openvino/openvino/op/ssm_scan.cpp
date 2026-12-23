@@ -60,3 +60,4 @@ OutputVector translate_ssm_scan(const NodeContext & context) {
 }  // namespace ggml
 }  // namespace frontend
 }  // namespace ov
+

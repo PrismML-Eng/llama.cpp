@@ -43,7 +43,7 @@ static inline void conv2d_dw_get_slice(
     uint32_t n;
     uint32_t c = 0;
 
-    if (kp->cwhn) {
+    if (kp->flags & HTP_CONV2D_DW_FLAG_CWHN) {
         n = fastdiv(task, &kp->div_n_chunks);
         chunk_idx = task - n * kp->n_chunks;
     } else {
@@ -76,7 +76,7 @@ static inline void conv2d_dw_get_slice(
     slice->ih_first  = ih_first;
     slice->c         = c;
 
-    if (kp->cwhn) {
+    if (kp->flags & HTP_CONV2D_DW_FLAG_CWHN) {
         slice->src_addr = src1->data + (size_t) n * src1->nb[3] + (size_t) ih_first * src1->nb[1];
         slice->dst_addr = dst->data  + (size_t) n * dst->nb[3]  + (size_t) oh_start * dst->nb[1];
     } else {
@@ -1014,7 +1014,7 @@ static int op_conv_2d_dw5(struct htp_ops_context * octx) {
         { conv_2d_dw5_plane_f16_f32, conv_2d_dw5_plane_f16_f16 },
     };
 
-    const bool     w_f16        = kp->is_f16 != 0;
+    const bool     w_f16        = (kp->flags & HTP_CONV2D_DW_FLAG_F16) != 0;
     const bool     src_f16      = (octx->src[1]->type == HTP_TYPE_F16);
     const bool     dst_f16      = (octx->dst->type == HTP_TYPE_F16);
     const size_t   src_es       = src_f16 ? sizeof(__fp16) : sizeof(float);
@@ -1231,8 +1231,8 @@ int op_conv_2d_dw(struct htp_ops_context * octx) {
     }
 
     const struct htp_tensor * src0 = octx->src[0];
-    const bool     cwhn            = kp->cwhn != 0;
-    const bool     is_f16          = kp->is_f16 != 0;
+    const bool     cwhn            = (kp->flags & HTP_CONV2D_DW_FLAG_CWHN) != 0;
+    const bool     is_f16          = (kp->flags & HTP_CONV2D_DW_FLAG_F16) != 0;
     const uint32_t elem_size       = is_f16 ? sizeof(__fp16) : sizeof(float);
     const uint32_t w_size          = src0->size;
 
