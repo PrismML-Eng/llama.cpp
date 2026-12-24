@@ -3308,6 +3308,9 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
     return 1;
 }
 
+// rows per threadgroup of the PTQ1_0 snc verify kernel: 4 measured best at 2..4 columns on M5 Pro (8 spills)
+static constexpr int PTQ1_SNC_DEFAULT_NR0 = 4;
+
 int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
@@ -3318,6 +3321,51 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
 
     if (ggml_metal_op_mul_mat_use_fwht(op, props_dev->max_theadgroup_memory_size)) {
         return ggml_metal_op_fwht(ctx, idx);
+    }
+
+    // PTQ1_0 verify at 2..4 rows, ahead of the collapse / extc / mul_mv_ext paths: kernel_mul_mv_ptq1_0_f32_snc, the
+    // 1-row sn decode extended to N columns (weights read and decoded once). Opt-in: GGML_METAL_PTQ1_SNC=1 enables it,
+    // unset or 0 keeps the stock routing. GGML_METAL_PTQ1_SNC_NR0 (4, 8) / _NSG (1..8) tune it,
+    // _MAX (2..4, default 2) is the widest column count it takes.
+    {
+        static const bool snc_on  = getenv("GGML_METAL_PTQ1_SNC") && atoi(getenv("GGML_METAL_PTQ1_SNC")) != 0;
+        static const int  snc_nr0 = getenv("GGML_METAL_PTQ1_SNC_NR0") ? atoi(getenv("GGML_METAL_PTQ1_SNC_NR0")) : 0;
+        static const int  snc_nsg = getenv("GGML_METAL_PTQ1_SNC_NSG") ? atoi(getenv("GGML_METAL_PTQ1_SNC_NSG")) : 0;
+        // widest column count routed here. Default 2: 3 columns won on M5 Pro but was mixed on M1 Max, and at
+        // 4 columns the stock collapse kernel measured faster (M5 Pro)
+        static const int  snc_max = getenv("GGML_METAL_PTQ1_SNC_MAX") ? atoi(getenv("GGML_METAL_PTQ1_SNC_MAX")) : 2;
+        const ggml_tensor * s0 = op->src[0];
+        const ggml_tensor * s1 = op->src[1];
+        if (snc_on && s0->type == GGML_TYPE_PTQ1_0 && s1->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+            s1->ne[1] >= 2 && s1->ne[1] <= 4 && s1->ne[1] <= snc_max && s0->ne[2] == 1 && s0->ne[3] == 1 && s1->ne[2] == 1 && s1->ne[3] == 1 &&
+            s0->ne[0] % 128 == 0 && s1->nb[0] == sizeof(float) && s1->nb[1] % 4 == 0 && s0->nb[1] % 4 == 0 &&
+            ggml_is_contiguous(op)) {
+            const int nc  = (int) s1->ne[1];
+            const int nr0 = (snc_nr0 == 4 || snc_nr0 == 8) ? snc_nr0 : PTQ1_SNC_DEFAULT_NR0;
+            // same K split as the 1-row sn kernel, so every column sums its blocks in the decode kernel's order
+            const int nsg = (snc_nsg >= 1 && snc_nsg <= 8) ? snc_nsg : (s0->ne[1] >= 10240 ? 1 : 2);
+
+            auto pipeline = ggml_metal_library_get_pipeline_mul_mv_ptq1_snc(lib, nr0, nc, nsg);
+
+            ggml_metal_kargs_mul_mv args = {};
+            args.ne00 = (int32_t) s0->ne[0];
+            args.ne01 = (int32_t) s0->ne[1];
+            args.nb01 = s0->nb[1];
+            args.nb11 = s1->nb[1];
+            args.ne0  = (int32_t) op->ne[0];
+            args.ne1  = (int32_t) op->ne[1];
+            args.nr0  = nr0;
+
+            ggml_metal_encoder_set_pipeline(enc, pipeline);
+            ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(s0), 1);
+            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(s1), 2);
+            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op), 3);
+            ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
+            ggml_metal_encoder_dispatch_threadgroups(enc, (int) ((s0->ne[1] + nr0 - 1)/nr0), 1, 1, 32, nsg, 1);
+
+            return 1;
+        }
     }
 
     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
