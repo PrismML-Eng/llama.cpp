@@ -4124,6 +4124,219 @@ class tinyBLAS_PQ2_AVX {
 };
 #endif // __AVX2__
 
+// ---- PTQ1_0 (ternary, group 128, base-3 packed) x Q8_0 tiled GEMM for AVX2 / AVX-VNNI ----
+// ggml_vec_dot_ptq1_0_q8_0 unpacks every weight block once per src1 column, and the unpack is most of its work.
+// Here a pair of weight rows is unpacked once per NC columns. The lane sums and the float accumulation order are
+// those of the AVX2 vec_dot, so the results are bit-identical to it. With AVX-512 VNNI the vec_dot has another
+// lane order and stays in use. GGML_PTQ1_0_SGEMM=0 disables this path.
+#if defined(__AVX2__) && !(defined(__AVX512BW__) && defined(__AVX512VNNI__))
+#    define GGML_PTQ1_0_SGEMM_AVX2
+
+class tinyBLAS_PTQ1_AVX {
+  public:
+    tinyBLAS_PTQ1_AVX(const ggml_compute_params * params,
+                      int64_t                     k,
+                      const block_ptq1_0 *        A,
+                      int64_t                     lda,
+                      const block_q8_0 *          B,
+                      int64_t                     ldb,
+                      float *                     C,
+                      int64_t                     ldc) :
+        params(params),
+        A(A),
+        B(B),
+        C(C),
+        k(k),
+        lda(lda),
+        ldb(ldb),
+        ldc(ldc) {}
+
+    void matmul(int64_t m, int64_t n) {
+        const int64_t ncb  = (n + NC - 1) / NC;
+        const int64_t nrc  = (m + MC - 1) / MC;
+        const int64_t jobs = ncb * nrc;
+
+        static thread_local std::vector<uint8_t> buf;
+        const size_t                             size_codes = RM * k * QK_PTQ1_0;
+        const size_t                             size_cols  = MIN(n, NC) * k * sizeof(col_block);
+        if (buf.size() < size_codes + size_cols + 32) {
+            buf.resize(size_codes + size_cols + 32);
+        }
+        uint8_t *   codes = (uint8_t *) (((uintptr_t) buf.data() + 31) & ~(uintptr_t) 31);
+        col_block * cols  = (col_block *) (codes + size_codes);
+
+        // the threads claim (column block, row chunk) jobs in order, so each one stages a column block at most once
+        if (params->ith == 0) {
+            ggml_threadpool_chunk_set(params->threadpool, params->nth);
+        }
+        ggml_barrier(params->threadpool);
+
+        int64_t staged = -1;
+        for (int64_t job = params->ith; job < jobs; job = ggml_threadpool_chunk_add(params->threadpool, 1)) {
+            const int64_t cb = job / nrc;
+            const int64_t j0 = cb * NC;
+            const int64_t nj = MIN(n - j0, NC);
+            if (cb != staged) {
+                stage(j0, nj, cols);
+                staged = cb;
+            }
+            const int64_t i0 = (job % nrc) * MC;
+            const int64_t i1 = MIN(i0 + MC, m);
+            int64_t       i  = i0;
+            for (; i + RM <= i1; i += RM) {
+                rows<RM>(i, j0, nj, codes, cols);
+            }
+            for (; i < i1; ++i) {
+                rows<1>(i, j0, nj, codes, cols);
+            }
+        }
+        ggml_barrier(params->threadpool);
+    }
+
+  private:
+    static constexpr int64_t RM = 2;   // rows per tile
+    static constexpr int64_t RN = 4;   // columns per tile
+    static constexpr int64_t NC = 32;  // columns per staged block: about 2.3 bytes per element, kept in L2
+    static constexpr int64_t MC = 16;  // rows per job
+
+    // the 4 Q8_0 blocks that face one PTQ1_0 block
+    struct col_block {
+        __m256i qs[4];
+        __m256i nsum[4];  // -sum(qs) per 32-bit lane, turns codes {0,1,2} into {-1,0,1}
+        float   d[8];     // d[0..3]: scales
+    };
+
+    void stage(int64_t j0, int64_t nj, col_block * cols) const {
+        const __m256i ones = _mm256_set1_epi8(1);
+        const __m256i zero = _mm256_setzero_si256();
+        for (int64_t j = 0; j < nj; ++j) {
+            for (int64_t l = 0; l < k; ++l) {
+                const block_q8_0 * y  = &B[ldb * (j0 + j) + 4 * l];
+                col_block &        cb = cols[j * k + l];
+                for (int s = 0; s < 4; ++s) {
+                    cb.qs[s]   = _mm256_loadu_si256((const __m256i *) y[s].qs);
+                    cb.nsum[s] = _mm256_sub_epi32(zero, pq2k_sg_dpbusd(zero, ones, cb.qs[s]));
+                    cb.d[s]    = unhalf(y[s].d);
+                }
+            }
+        }
+    }
+
+    // per-byte x*c mod 256, c is the same for both bytes of each 16-bit lane
+    static inline __m256i mul_u8(__m256i x, __m256i c) {
+        const __m256i lo = _mm256_and_si256(_mm256_mullo_epi16(x, c), _mm256_set1_epi16(0x00FF));
+        const __m256i hi = _mm256_mullo_epi16(_mm256_and_si256(x, _mm256_set1_epi16((short) 0xFF00)), c);
+        return _mm256_or_si256(lo, hi);
+    }
+
+    // trit (3*v)>>8 in {0,1,2}
+    static inline __m256i trit(__m256i v) {
+        const __m256i vs = _mm256_xor_si256(v, _mm256_set1_epi8((char) 0x80));
+        const __m256i m1 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8((char) (85 ^ 0x80)));
+        const __m256i m2 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8((char) (170 ^ 0x80)));
+        return _mm256_sub_epi8(_mm256_setzero_si256(), _mm256_add_epi8(m1, m2));
+    }
+
+    // same element order as ggml_vec_dot_ptq1_0_q8_0, see arch/x86/quants.c
+    void unpack(const block_ptq1_0 * x, uint8_t * codes) const {
+        const __m256i c0  = _mm256_setr_epi16(1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3);
+        const __m256i c1  = _mm256_setr_epi16(9, 9, 9, 9, 9, 9, 9, 9, 27, 27, 27, 27, 27, 27, 27, 27);
+        const __m256i c2  = _mm256_setr_epi16(81, 81, 81, 81, 81, 81, 81, 81, 1, 1, 1, 1, 3, 3, 3, 3);
+        const __m256i c3  = _mm256_setr_epi16(9, 9, 9, 9, 27, 27, 27, 27, 81, 81, 81, 81, 1, 3, 9, 27);
+        const __m256i sh2 = _mm256_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 4, 5, 6, 7, 8, 9, 10,
+                                             11, 4, 5, 6, 7, 8, 9, 10, 11);
+        const __m256i sh3 = _mm256_setr_epi8(4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10,
+                                             11, 12, 13, 12, 13, 12, 13, 12, 13);
+        for (int64_t l = 0; l < k; ++l) {
+            const uint8_t * xb  = (const uint8_t *) &x[l];
+            const __m128i   a   = _mm_loadu_si128((const __m128i *) xb);
+            const __m128i   b   = _mm_loadu_si128((const __m128i *) (xb + 12));
+            const __m256i   aa  = _mm256_broadcastsi128_si256(a);
+            const __m256i   ab  = _mm256_shuffle_epi8(_mm256_inserti128_si256(_mm256_castsi128_si256(a), b, 1), sh2);
+            const __m256i   bb  = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(b), sh3);
+            __m256i *       out = (__m256i *) (codes + l * QK_PTQ1_0);
+            _mm256_store_si256(out + 0, trit(mul_u8(aa, c0)));
+            _mm256_store_si256(out + 1, trit(mul_u8(aa, c1)));
+            _mm256_store_si256(out + 2, trit(mul_u8(ab, c2)));
+            _mm256_store_si256(out + 3, trit(mul_u8(bb, c3)));
+        }
+    }
+
+    template <int M> void rows(int64_t i, int64_t j0, int64_t nj, uint8_t * codes, const col_block * cols) const {
+        for (int r = 0; r < M; ++r) {
+            unpack(A + lda * (i + r), codes + r * k * QK_PTQ1_0);
+        }
+        int64_t j = 0;
+        for (; j + RN <= nj; j += RN) {
+            tile<M, RN>(i, j0, j, codes, cols);
+        }
+        switch (nj - j) {
+            case 3:
+                tile<M, 3>(i, j0, j, codes, cols);
+                break;
+            case 2:
+                tile<M, 2>(i, j0, j, codes, cols);
+                break;
+            case 1:
+                tile<M, 1>(i, j0, j, codes, cols);
+                break;
+            default:
+                break;
+        }
+    }
+
+    template <int M, int N>
+    NOINLINE void tile(int64_t i, int64_t j0, int64_t j, const uint8_t * codes, const col_block * cols) const {
+        const block_ptq1_0 * x[M];
+        const uint8_t *      t[M];
+        const col_block *    y[N];
+        __m256               acc[M][N];
+        for (int r = 0; r < M; ++r) {
+            x[r] = A + lda * (i + r);
+            t[r] = codes + r * k * QK_PTQ1_0;
+        }
+        for (int c = 0; c < N; ++c) {
+            y[c] = cols + (j + c) * k;
+        }
+        for (int r = 0; r < M; ++r) {
+            for (int c = 0; c < N; ++c) {
+                acc[r][c] = _mm256_setzero_ps();
+            }
+        }
+        for (int64_t l = 0; l < k; ++l) {
+            // scale products of the 4 sub-blocks, kept in memory to leave the registers to the accumulators
+            alignas(16) float d[M][N][4];
+            for (int r = 0; r < M; ++r) {
+                const __m128 dx = _mm_set1_ps(unhalf(x[r][l].d));
+                for (int c = 0; c < N; ++c) {
+                    _mm_store_ps(d[r][c], _mm_mul_ps(dx, _mm_load_ps(y[c][l].d)));
+                }
+            }
+            for (int s = 0; s < 4; ++s) {
+                for (int r = 0; r < M; ++r) {
+                    const __m256i tr = _mm256_load_si256((const __m256i *) (t[r] + l * QK_PTQ1_0 + 32 * s));
+                    for (int c = 0; c < N; ++c) {
+                        const __m256i p = pq2k_sg_dpbusd(y[c][l].nsum[s], tr, y[c][l].qs[s]);
+                        acc[r][c] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p), _mm256_broadcast_ss(&d[r][c][s]), acc[r][c]);
+                    }
+                }
+            }
+        }
+        for (int r = 0; r < M; ++r) {
+            for (int c = 0; c < N; ++c) {
+                C[ldc * (j0 + j + c) + i + r] = pq2_hsum(acc[r][c]);
+            }
+        }
+    }
+
+    const ggml_compute_params * const params;
+    const block_ptq1_0 * const        A;
+    const block_q8_0 * const          B;
+    float * const                     C;
+    const int64_t                     k, lda, ldb, ldc;
+};
+#endif  // __AVX2__ && !(__AVX512BW__ && __AVX512VNNI__)
+
 /**
  * Performs optimized matrix multiplication on CPU.
  *
@@ -4408,6 +4621,24 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
         return false;
 #endif
     }
+    case GGML_TYPE_PTQ1_0:
+        {
+#if defined(GGML_PTQ1_0_SGEMM_AVX2)
+            static const bool enabled = [] {
+                const char * e = getenv("GGML_PTQ1_0_SGEMM");
+                return !(e && e[0] == '0');
+            }();
+            if (!enabled || Btype != GGML_TYPE_Q8_0) {
+                return false;
+            }
+            tinyBLAS_PTQ1_AVX tb{ params,      k,  (const block_ptq1_0 *) A, lda, (const block_q8_0 *) B, ldb,
+                                  (float *) C, ldc };
+            tb.matmul(m, n);
+            return true;
+#else
+            return false;
+#endif
+        }
     case GGML_TYPE_Q8_0: {
         if (Btype != GGML_TYPE_Q8_0)
            return false;
