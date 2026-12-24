@@ -79,6 +79,11 @@ public:
 
     void set_rs_idx(llama_seq_id seq_id, uint32_t idx);
 
+    // tree check: the state row of seq_id (rollback plane 0), and after a commit: position + rollback index
+    bool tree_row(llama_seq_id seq_id, int32_t & row) const;
+    void tree_set(llama_seq_id seq_id, llama_pos pos);
+    bool tree_pass = false; // the next decode is a tree check (set by llama_set_tree, cleared by llama_tree_commit)
+
     // ARC-LAB: rollback by replay for the gated delta net state (LLAMA_GDN_REPLAY, default on where it applies;
     // independent implementation of the technique described by llamADALL). The S rows of plane 0 hold the base
     // state; plane 1 of each cell holds two banks of per-token update records (ggml_gated_delta_net_replay). S is

@@ -44,6 +44,14 @@ struct llama_memory_buffer {
 using llama_memory_buffers = std::map<ggml_backend_buffer_type_t, llama_memory_buffer>;
 
 struct llama_context {
+    // tree check (llama-tree.h): these reach cparams / model / memory / backends
+    friend bool    llama_tree_supported(const llama_context * ctx);
+    friend int32_t llama_set_tree(llama_context * ctx, const int32_t * parent, int32_t n);
+    friend int32_t llama_tree_commit(llama_context * ctx, llama_seq_id seq_id, const int32_t * path, int32_t n_path);
+
+    // the tree of this context, created by the first llama_set_tree
+    std::unique_ptr<struct llama_tree> tree;
+
     // init scheduler and compute buffers, reserve worst-case graphs
     llama_context(
             const llama_model & model,

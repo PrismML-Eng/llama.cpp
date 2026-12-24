@@ -1,4 +1,5 @@
 #include "llama-graph.h"
+#include "llama-tree.h"
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -1269,6 +1270,14 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
         mctx->get_attn()->set_input_kq_mask(inp_attn->self_kq_mask, ubatch, cparams.causal_attn);
     }
 
+    if (llama_tree_on(tree, *ubatch)) {   // tree check: among the tree's own cells a node sees only its ancestors and itself
+        auto & tr = *tree;
+        tr.cells = mctx->get_attn()->tree_cur_idxs();
+        tr.pos0  = ubatch->pos[0];
+        GGML_ASSERT(inp_attn->self_kq_mask->buffer && "tree check: the model needs the shared attention mask");
+        llama_tree_patch_mask(inp_attn->self_kq_mask, tr);
+    }
+
     if (inp_attn->self_k_rot) {
         mctx->get_attn()->set_input_k_rot(inp_attn->self_k_rot);
     }
@@ -1278,6 +1287,11 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
     }
 
     inp_rs->set_input_rs(mctx->get_recr(), ubatch);
+
+    if (llama_tree_on(tree, *ubatch)) {   // tree check: the state row the pass reads; the commit starts from it too
+        GGML_ASSERT(inp_rs->s_copy && ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
+        tree->s0_row = ((const int32_t *) inp_rs->s_copy->data)[0];
+    }
 }
 
 bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
@@ -1659,6 +1673,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     dspark_ctx_rows  (params.dspark_ctx_rows),
     dspark_ctx_width (params.dspark_ctx_width),
     hdmd             (params.hdmd),
+    tree             (params.tree),
     samplers         (params.samplers),
     cb_func          (params.cb),
     res              (params.res),
@@ -4211,7 +4226,7 @@ llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
     auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr());
     auto inp_attn = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
 
-    auto inp = std::make_unique<llm_graph_input_mem_hybrid>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur);
+    auto inp = std::make_unique<llm_graph_input_mem_hybrid>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur, tree);
 
     return (llm_graph_input_mem_hybrid *) res->add_input(std::move(inp));
 }
@@ -4547,4 +4562,24 @@ int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buck
     relative_bucket += (relative_position < max_exact ? relative_position : relative_position_if_large);
 
     return relative_bucket;
+}
+
+// tree check (see llama-tree.h)
+void llm_graph_input_tree::set_input(const llama_ubatch * ubatch) {
+    (void) ubatch;
+    ggml_backend_tensor_set(win,  tree->win.data(),  0, ggml_nbytes(win));
+    ggml_backend_tensor_set(trav, tree->trav.data(), 0, ggml_nbytes(trav));
+}
+
+llm_graph_input_tree * llm_graph_context::build_inp_tree() const {
+    if (inp_tree) { return inp_tree; }
+    GGML_ASSERT(tree != nullptr);
+    auto inp = std::make_unique<llm_graph_input_tree>(tree);
+    inp->win  = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, (int64_t) tree->n * tree->d_conv); ggml_set_input(inp->win);
+    inp->trav = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, (int64_t) 3 * tree->n);            ggml_set_input(inp->trav);
+    ggml_set_name(inp->win,  "tree_win");
+    ggml_set_name(inp->trav, "tree_trav");
+    inp_tree = inp.get();
+    res->add_input(std::move(inp));
+    return inp_tree;
 }

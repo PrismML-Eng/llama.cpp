@@ -17,12 +17,14 @@
 #include "llama-moe-cache.h"
 #include "llama-ext.h"
 #include "llama-sampler.h"
+#include "llama-tree.h"
 #include "llama.h"
 
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -628,6 +630,8 @@ llama_context::llama_context(
 }
 
 llama_context::~llama_context() {
+    tree.reset(); // tree check: its commit graph holds backend memory
+
     for (auto & ev : nextn_ev) {
         if (ev) {
             ggml_backend_event_free(ev);
@@ -1919,6 +1923,15 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             const std::string why = graph_reuse_disable ? std::string("disabled") : res->reuse_miss_reason(gparams);
             mtp_chain_rs.miss[why.empty() ? std::string("?") : why]++;
         }
+        {
+            static const bool log_miss = getenv("LLAMA_GRAPH_REUSE_LOG") != nullptr;
+            static int n_log = 0;
+            if (log_miss && n_log++ < 200) {
+                LLAMA_LOG_INFO("%s: graph rebuilt (n_tokens = %u, tree_tag = %llu): %s\n", __func__, ubatch.n_tokens,
+                        (unsigned long long) cparams.tree_tag,
+                        gf_res_prev_active != res ? "no previous graph" : res->reuse_miss_reason(gparams).c_str());
+            }
+        }
         gf_res_prev_active = nullptr;
         res->reset();
 
@@ -1944,6 +1957,26 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         }
 
         gf_res_prev_active = res;
+
+        {
+            // LLAMA_GRAPH_REUSE_LOG: the nodes of the new graph that do not run on the first backend
+            static const bool log_miss = getenv("LLAMA_GRAPH_REUSE_LOG") != nullptr;
+            static int n_log = 0;
+            if (log_miss && n_log++ < 12) {
+                std::map<std::string, int> off;
+                for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                    ggml_tensor * node = ggml_graph_node(gf, i);
+                    ggml_backend_t be = ggml_backend_sched_get_tensor_backend(sched.get(), node);
+                    if (be && be != backends[0].get()) {
+                        off[std::string(ggml_op_name(node->op)) + " " + ggml_type_name(node->type) + " <" + ggml_backend_name(be) + ">"]++;
+                    }
+                }
+                std::string ln;
+                for (const auto & kv : off) { ln += " | " + kv.first + " x" + std::to_string(kv.second); }
+                LLAMA_LOG_INFO("%s: new graph: n_tokens = %u, tree_tag = %llu, splits = %d, nodes off the first backend:%s\n", __func__,
+                        ubatch.n_tokens, (unsigned long long) cparams.tree_tag, ggml_backend_sched_get_n_splits(sched.get()), ln.c_str());
+            }
+        }
     }
 
     const int64_t t_cs1 = chain_stats ? ggml_time_us() : 0;
@@ -3245,6 +3278,7 @@ llm_graph_params llama_context::graph_params(
         /*.dspark_ctx_rows    =*/ dspark_ctx.n_ctx_rows,
         /*.dspark_ctx_width   =*/ dspark_ctx.n_embd_cap,
         /*.hdmd        =*/ (hdmd.rot.empty() && hdmd.inv.empty()) ? nullptr : &hdmd,
+        /*.tree        =*/ tree.get(),
         /*.mtp_chain_embd =*/ mtp_chain_embd,
         /*.samplers    =*/ sampling.samplers,
         /*.n_outputs   =*/ n_outputs,
@@ -5371,4 +5405,159 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
 
 llama_context * llama_get_ctx_other(struct llama_context * ctx) {
     return ctx->get_cparams().ctx_other;
+}
+
+//
+// tree check (see llama-tree.h)
+//
+
+// the tree kernels exist for Metal only, and the tree needs a hybrid memory with a 4-step conv on that backend
+bool llama_tree_supported(const llama_context * ctx) {
+    auto * hyb = dynamic_cast<llama_memory_hybrid *>(ctx->memory.get());
+    if (!hyb || ctx->model.arch != LLM_ARCH_QWEN35 || ctx->model.hparams.ssm_d_conv != 4 || ctx->cparams.n_seq_max != 1) {
+        return false;
+    }
+    auto * rec = hyb->get_mem_recr();
+    bool any = false;
+    for (ggml_tensor * s : rec->s_l) {
+        if (!s) { continue; }
+        if (s->type != GGML_TYPE_F32 || !s->buffer) { return false; }
+        // the backend that holds the recurrent state runs the tree ops
+        ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(s->buffer);
+        ggml_backend_t be = nullptr;
+        for (auto & b : ctx->backends) { if (ggml_backend_supports_buft(b.get(), buft)) { be = b.get(); break; } }
+        ggml_backend_dev_t dev = be ? ggml_backend_get_device(be) : nullptr;
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        if (!reg || strcmp(ggml_backend_reg_name(reg), "MTL") != 0) { return false; }
+        any = true;
+    }
+    return any;
+}
+
+int32_t llama_set_tree(llama_context * ctx, const int32_t * parent, int32_t n) {
+    if (!llama_tree_supported(ctx)) { return -2; }
+    if (!ctx->tree) {
+        ctx->tree = std::make_unique<llama_tree>();
+        const size_t L = ctx->model.hparams.n_layer();
+        auto & t = *ctx->tree;
+        for (auto * v : { &t.rf_q, &t.rf_k, &t.rf_v, &t.rf_g, &t.rf_b, &t.rf_cx }) { v->assign(L, nullptr); }
+    }
+    auto & t   = *ctx->tree;
+    auto * rec = static_cast<llama_memory_hybrid *>(ctx->memory.get())->get_mem_recr();
+    t.active = false; ctx->cparams.tree_tag = 0; rec->tree_pass = false;
+    if (!llama_tree_build(t, parent, n, (int32_t) ctx->model.hparams.ssm_d_conv)) { return -1; }
+    t.s0_row = -1;
+    t.active = true; ctx->cparams.tree_tag = t.tag; rec->tree_pass = true;
+    return 0;
+}
+
+int32_t llama_tree_commit(llama_context * ctx, llama_seq_id seq_id, const int32_t * path, int32_t n_path) {
+    if (!ctx->tree) { return -1; }
+    auto & t = *ctx->tree;
+    auto * hyb = dynamic_cast<llama_memory_hybrid *>(ctx->memory.get());
+    if (!hyb) { return -2; }
+    t.active = false; ctx->cparams.tree_tag = 0; hyb->get_mem_recr()->tree_pass = false;
+    if (n_path < 1 || t.n < 1 || (int32_t) t.cells.size() != t.n) { return -1; }
+    std::vector<char> keep(t.n, 0);
+    for (int32_t i = 0; i < n_path; ++i) {
+        if (path[i] < 0 || path[i] >= t.n || (i > 0 && t.parent[path[i]] != path[i - 1]) || (i == 0 && path[0] != 0)) { return -3; }
+        keep[path[i]] = 1;
+    }
+    // 1) attention: the path's cells stay, the other tree cells are freed
+    hyb->get_mem_attn()->tree_prune(seq_id, t.cells, keep);
+    // 2) recurrent + conv state after the path, from the tree pass's own per-node tensors
+    auto * rec = hyb->get_mem_recr();
+    int32_t row = -1;
+    if (!rec->tree_row(seq_id, row)) { return -4; }
+    if (t.s0_row < 0) { return -9; }   // the row the tree pass read its state from (set with the pass's inputs)
+    const auto & hp = ctx->model.hparams;
+    const int32_t L = (int32_t) hp.n_layer();
+    const int64_t dc = hp.ssm_d_conv;
+    const int32_t D = LLAMA_TREE_MAX_LEVELS;
+    if (n_path > D || t.g_ne0 != 1 || dc != 4) { return -8; }
+
+    // the commit graph: per recurrent layer the tree walk kernel over the path only, from the state the pass read to the
+    // sequence's state row, and the conv state after the path. It points at the pass's tensors, so it is rebuilt when they
+    // move (a new tree graph); otherwise a commit only sets the path and runs it again.
+    auto & cg = t;
+    uint64_t sig = 1469598103934665603ull;
+    for (int32_t il = 0; il < L; ++il) {
+        for (const ggml_tensor * x : { t.rf_q[il], t.rf_k[il], t.rf_v[il], t.rf_g[il], t.rf_b[il], t.rf_cx[il] }) {
+            sig = (sig ^ (uint64_t) (uintptr_t) (x ? x->data : nullptr)) * 1099511628211ull;
+            sig = (sig ^ (uint64_t) (uintptr_t) x) * 1099511628211ull;
+        }
+    }
+    sig |= 1;
+    if (!cg.gc || cg.sig != sig) {
+        if (cg.gc) { ggml_free(cg.gc); cg.gc = nullptr; }
+        ggml_init_params ip = { ggml_tensor_overhead() * 4096 + ggml_graph_overhead_custom(4096, false), nullptr, true };
+        cg.gc = ggml_init(ip);
+        cg.gf = ggml_new_graph_custom(cg.gc, 4096, false);
+        ggml_context * gc = cg.gc;
+        cg.c_trav = ggml_new_tensor_1d(gc, GGML_TYPE_I32, 3 * D);  ggml_set_input(cg.c_trav);
+        cg.c_cidx = ggml_new_tensor_1d(gc, GGML_TYPE_I32, dc - 1); ggml_set_input(cg.c_cidx);
+        cg.c_rows = ggml_new_tensor_1d(gc, GGML_TYPE_I32, 2);      ggml_set_input(cg.c_rows);
+        // a leaf at the same memory as a tree-pass tensor (same shape and strides, no parents)
+        auto alias = [&](const ggml_tensor * s) {
+            ggml_tensor * a = ggml_new_tensor(gc, s->type, GGML_MAX_DIMS, s->ne);
+            for (int d = 0; d < GGML_MAX_DIMS; ++d) { a->nb[d] = s->nb[d]; }
+            a->data   = s->data;
+            a->buffer = s->buffer ? s->buffer : (s->view_src ? s->view_src->buffer : nullptr);
+            return a;
+        };
+        // a node that is the whole cache tensor: the op writes into it
+        auto in_place = [&](ggml_tensor * cache, ggml_op op) {
+            ggml_tensor * r = ggml_view_tensor(gc, cache);
+            r->op = op;
+            return r;
+        };
+        ggml_backend_buffer_type_t buft = nullptr;
+        for (int32_t il = 0; il < L; ++il) {
+            if (!t.rf_q[il]) { continue; }
+            if (!t.rf_k[il] || !t.rf_v[il] || !t.rf_g[il] || !t.rf_b[il] || !t.rf_cx[il]) { ggml_free(cg.gc); cg.gc = nullptr; return -10; }
+            if (!buft) { buft = ggml_backend_buffer_get_type(rec->s_l[il]->buffer); }
+            GGML_ASSERT(rec->s_l[il]->type == GGML_TYPE_F32 && rec->r_l[il]->type == GGML_TYPE_F32);
+            GGML_ASSERT(rec->s_l[il]->ne[0] == hp.n_embd_s() && rec->r_l[il]->ne[0] == hp.n_embd_r());
+
+            ggml_tensor * o = in_place(rec->s_l[il], GGML_OP_GATED_DELTA_NET);
+            ((int32_t *) o->op_params)[0] = 1;   // the state after the walk, to row rows[1]
+            o->src[0] = alias(t.rf_q[il]);
+            o->src[1] = alias(t.rf_k[il]);
+            o->src[2] = alias(t.rf_v[il]);
+            o->src[3] = alias(t.rf_g[il]);
+            o->src[4] = alias(t.rf_b[il]);
+            o->src[5] = rec->s_l[il];
+            o->src[8] = cg.c_rows;
+            o->src[9] = cg.c_trav;
+            ggml_build_forward_expand(cg.gf, o);
+
+            ggml_tensor * c = in_place(rec->r_l[il], GGML_OP_SSM_CONV);
+            ((int32_t *) c->op_params)[0] = 1;   // commit
+            c->src[0] = alias(t.rf_cx[il]);
+            c->src[1] = c->src[0];             // no conv kernel in a commit
+            c->src[2] = cg.c_cidx;
+            c->src[3] = rec->r_l[il];
+            c->src[4] = cg.c_rows;
+            ggml_build_forward_expand(cg.gf, c);
+        }
+        cg.be = nullptr;
+        for (auto & b : ctx->backends) { if (buft && ggml_backend_supports_buft(b.get(), buft)) { cg.be = b.get(); break; } }
+        if (!cg.be) { ggml_free(cg.gc); cg.gc = nullptr; return -5; }
+        if (cg.galloc) { ggml_gallocr_free(cg.galloc); }
+        cg.galloc = ggml_gallocr_new(buft);
+        if (!ggml_gallocr_alloc_graph(cg.galloc, cg.gf)) { ggml_free(cg.gc); cg.gc = nullptr; return -6; }
+        cg.sig = sig;
+    }
+    std::vector<int32_t> tv((size_t) 3 * D, -1), cv;
+    for (int32_t i = 0; i < n_path; ++i) { tv[i] = path[i]; }                         // the path in order, nothing saved or restored
+    for (int64_t k = 0; k < dc - 1; ++k) { cv.push_back((int32_t) k); }               // steps: the committed conv state, then the path
+    for (int32_t i = 0; i < n_path; ++i) { cv.push_back((int32_t) (dc - 1) + path[i]); }
+    cv.erase(cv.begin(), cv.end() - (dc - 1));                                         // the last dc-1 of them
+    const int32_t rows[2] = { t.s0_row, row };
+    ggml_backend_tensor_set(cg.c_trav, tv.data(), 0, tv.size() * sizeof(int32_t));
+    ggml_backend_tensor_set(cg.c_cidx, cv.data(), 0, cv.size() * sizeof(int32_t));
+    ggml_backend_tensor_set(cg.c_rows, rows, 0, sizeof(rows));
+    if (ggml_backend_graph_compute(cg.be, cg.gf) != GGML_STATUS_SUCCESS) { return -7; }
+    rec->tree_set(seq_id, t.pos0 + n_path - 1);
+    return 0;
 }

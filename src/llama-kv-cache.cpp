@@ -3352,3 +3352,18 @@ void llama_kv_cache_context::set_input_v_rot(ggml_tensor * dst) const {
 void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
     kv->get_prev_tokens(ubatch, n, res);
 }
+
+// tree check (see llama-tree.h)
+std::vector<uint32_t> llama_kv_cache_context::tree_cur_idxs() const {
+    const auto & v = sinfos[i_cur].idxs[0];
+    return std::vector<uint32_t>(v.begin(), v.end());
+}
+
+void llama_kv_cache::tree_prune(llama_seq_id seq_id, const std::vector<uint32_t> & cells_idx, const std::vector<char> & keep) {
+    auto & cells = v_cells[seq_to_stream[seq_id]];
+    for (size_t k = 0; k < cells_idx.size() && k < keep.size(); ++k) {
+        if (keep[k]) { continue; }
+        const uint32_t i = cells_idx[k];
+        if (!cells.is_empty(i) && cells.seq_has(i, seq_id)) { cells.seq_rm(i, seq_id); }
+    }
+}

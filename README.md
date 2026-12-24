@@ -1,3 +1,7 @@
+> **This branch (`bonsai-tree`)** serves Ternary Bonsai 2.5 27B about 2.4 to 3 times as fast as plain
+> decoding on Apple Silicon, with a tree check. Setup, run and benchmark instructions:
+> [bonsai-tree/README.md](bonsai-tree/README.md).
+
 # llama.cpp
 
 > [!IMPORTANT]
