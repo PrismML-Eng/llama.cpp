@@ -292,8 +292,7 @@ static __host__ int ptq1_0_pt_rows_per_cta(const int blocks_per_row, const int n
 #define PTQ1_0_PT_ROWS_34 4
 #endif
 
-// Same row-per-item rule the launcher instantiates. Multi-column paths retain
-// their existing 4/2-row schedule.
+// Default tile before device-specific overrides.
 static constexpr __host__ __device__ int ptq1_0_pt_rows_per_item(const int ncols_dst) {
     return ncols_dst <= 2 ? 4 : (ncols_dst <= 4 ? PTQ1_0_PT_ROWS_34 : 2);
 }
@@ -301,6 +300,10 @@ static constexpr __host__ __device__ int ptq1_0_pt_rows_per_item(const int ncols
 static __host__ int ptq1_0_pt_rows_per_item_for_cc(const int ncols_dst, const int cc, const bool has_gate) {
     if (ncols_dst == 1 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc == 860) {
         return PTQ1_0_PT_ROWS_1;
+    }
+    // Gate fusion doubles the accumulators per row. Limit the tile on SM 8.6 for 3-4 columns.
+    if (has_gate && cc == 860 && (ncols_dst == 3 || ncols_dst == 4) && PTQ1_0_PT_ROWS_34 == 4) {
+        return 2;
     }
     // Fused gate/up benefits from two rows on sm_61; standalone projections use four.
     if (has_gate && ncols_dst == 2 && cc == GGML_CUDA_CC_DP4A) {
@@ -618,8 +621,24 @@ static bool mul_mat_vec_ptq1_0_pt_switch(
                         vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream);
             }
             break;
-        case 3: mul_mat_vec_ptq1_0_pt_launch<3>(vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream); break;
-        case 4: mul_mat_vec_ptq1_0_pt_launch<4>(vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream); break;
+        case 3:
+            if (rows_per_item == 2) {
+                mul_mat_vec_ptq1_0_pt_launch<3, 2>(
+                        vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream);
+            } else {
+                mul_mat_vec_ptq1_0_pt_launch<3>(
+                        vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream);
+            }
+            break;
+        case 4:
+            if (rows_per_item == 2) {
+                mul_mat_vec_ptq1_0_pt_launch<4, 2>(
+                        vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream);
+            } else {
+                mul_mat_vec_ptq1_0_pt_launch<4>(
+                        vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream);
+            }
+            break;
         case 5: mul_mat_vec_ptq1_0_pt_launch<5>(vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream); break;
         case 6: mul_mat_vec_ptq1_0_pt_launch<6>(vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream); break;
         case 7: mul_mat_vec_ptq1_0_pt_launch<7>(vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stream); break;
