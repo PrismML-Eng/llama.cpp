@@ -7281,18 +7281,15 @@ static int ggml_vk_fwht_pipeline_idx(int64_t n) {
     }
 }
 
-bool ggml_vk_can_use_fwht(const ggml_backend_vk_context * ctx, const ggml_tensor * src1, const ggml_tensor * dst) {
-    if (ctx->num_additional_fused_ops != 0) {
-        return false;
-    }
-
+// supports_op uses this too: an op it admits with src0 ne[3] != src1 ne[3] must run on the FWHT kernel
+static bool ggml_vk_fwht_supported(const vk_device & device, const ggml_tensor * src1, const ggml_tensor * dst) {
     if (ggml_get_op_params_i32(dst, 1) != GGML_HINT_SRC0_IS_HADAMARD) {
         return false;
     }
 
     const int idx = ggml_vk_fwht_pipeline_idx(src1->ne[0]);
     const bool src_f16 = src1->type == GGML_TYPE_F16;
-    if (idx < 0 || (src_f16 ? ctx->device->pipeline_fwht_f16[idx] : ctx->device->pipeline_fwht_f32[idx]) == nullptr) {
+    if (idx < 0 || (src_f16 ? device->pipeline_fwht_f16[idx] : device->pipeline_fwht_f32[idx]) == nullptr) {
         return false;
     }
 
@@ -7300,12 +7297,15 @@ bool ggml_vk_can_use_fwht(const ggml_backend_vk_context * ctx, const ggml_tensor
         return false;
     }
 
-    if (!ggml_is_contiguous(src1)) {
+    return ggml_is_contiguous(src1) && ggml_is_contiguous(dst);
+}
+
+bool ggml_vk_can_use_fwht(const ggml_backend_vk_context * ctx, const ggml_tensor * src1, const ggml_tensor * dst) {
+    if (ctx->num_additional_fused_ops != 0) {
         return false;
     }
-    GGML_ASSERT(ggml_is_contiguous(dst));
 
-    return true;
+    return ggml_vk_fwht_supported(ctx->device, src1, dst);
 }
 
 void ggml_vk_fwht(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src, ggml_tensor * dst) {
@@ -15815,7 +15815,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                     a = op->src[2];
                     b = op->src[1];
                 }
-                if (a->ne[3] != b->ne[3]) {
+                // the Hadamard rotation is a 2-D src0 with src1 [n, d/n, heads, n_tokens]; the FWHT kernel handles it
+                if (a->ne[3] != b->ne[3] && !(op->op == GGML_OP_MUL_MAT && ggml_vk_fwht_supported(device, b, op))) {
                     return false;
                 }
                 if (!(ggml_vk_dim01_contiguous(op->src[0]) || op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_BF16) ||
