@@ -187,6 +187,10 @@ class extra_buffer_type : ggml::cpu::extra_buffer_type {
         if (src0->ne[0] % alignment) {
             return false;
         }
+        // the packed layout holds one 2D matrix (see ggml_backend_amx_get_alloc_size)
+        if (qtype_has_amx_kernels(src0->type) && (src0->ne[2] != 1 || src0->ne[3] != 1)) {
+            return false;
+        }
         if (src1->type != GGML_TYPE_F32) {
             return false;
         }
