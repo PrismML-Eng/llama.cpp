@@ -900,7 +900,8 @@ static __device__ __forceinline__ float vec_dot_q2_0_q8_1(
     return d2 * d8 * sumi;
 }
 
-#if !defined(GGML_USE_HIP)
+// On HIP the __byte_perm calls below become __builtin_amdgcn_perm (v_perm_b32): hipcc emulates
+// __byte_perm in software, the amdgcn builtin is native hardware.
 // y_col0: activation column 0 base (warp-transposed layout, see ggml_cuda_ptq1_q8_word);
 // kbx_x: absolute PTQ1 block index into vbq; kb: K-block index within the row;
 // stride_col_y: column stride in block_q8_1 units.
@@ -925,8 +926,13 @@ static __device__ __forceinline__ void vec_dot_ptq1_0_q8_1_multi(const void * __
 #    pragma unroll
     for (int g = 0; g < 4; ++g) {
         const uint32_t packed = get_int_b4(bq->qs, g);
+#if defined(GGML_USE_HIP) && defined(__HIP_DEVICE_COMPILE__)
+        uint32_t       v_lo   = __builtin_amdgcn_perm(0u, packed, 0x0C010C00u);
+        uint32_t       v_hi   = __builtin_amdgcn_perm(0u, packed, 0x0C030C02u);
+#else
         uint32_t       v_lo   = __byte_perm(packed, 0, 0x4140);
         uint32_t       v_hi   = __byte_perm(packed, 0, 0x4342);
+#endif
 
 #    pragma unroll
         for (int t = 0; t < 5; ++t) {
@@ -936,7 +942,11 @@ static __device__ __forceinline__ void vec_dot_ptq1_0_q8_1_multi(const void * __
             v_hi                = w_hi & 0x00FF00FF;
 
             // Raw digits {0,1,2}; the -1 bias is folded into the per-32-block exact q8 sum below.
+#if defined(GGML_USE_HIP) && defined(__HIP_DEVICE_COMPILE__)
+            const int q = (int) __builtin_amdgcn_perm(w_hi, w_lo, 0x07050301u);
+#else
             const int q = __byte_perm(w_lo, w_hi, 0x7531);
+#endif
             const int e = t * 16 + 4 * g;
 #    pragma unroll
             for (int j = 0; j < ncols_dst; ++j) {
@@ -949,8 +959,13 @@ static __device__ __forceinline__ void vec_dot_ptq1_0_q8_1_multi(const void * __
 #    pragma unroll
     for (int g = 0; g < 2; ++g) {
         const uint32_t packed = get_int_b4(bq->qs + 16, g);
+#if defined(GGML_USE_HIP) && defined(__HIP_DEVICE_COMPILE__)
+        uint32_t       v_lo   = __builtin_amdgcn_perm(0u, packed, 0x0C010C00u);
+        uint32_t       v_hi   = __builtin_amdgcn_perm(0u, packed, 0x0C030C02u);
+#else
         uint32_t       v_lo   = __byte_perm(packed, 0, 0x4140);
         uint32_t       v_hi   = __byte_perm(packed, 0, 0x4342);
+#endif
 
 #    pragma unroll
         for (int t = 0; t < 5; ++t) {
@@ -959,7 +974,11 @@ static __device__ __forceinline__ void vec_dot_ptq1_0_q8_1_multi(const void * __
             v_lo                = w_lo & 0x00FF00FF;
             v_hi                = w_hi & 0x00FF00FF;
 
+#if defined(GGML_USE_HIP) && defined(__HIP_DEVICE_COMPILE__)
+            const int q = (int) __builtin_amdgcn_perm(w_hi, w_lo, 0x07050301u);
+#else
             const int q = __byte_perm(w_lo, w_hi, 0x7531);
+#endif
             const int e = 80 + t * 8 + 4 * g;
 #    pragma unroll
             for (int j = 0; j < ncols_dst; ++j) {
@@ -977,7 +996,11 @@ static __device__ __forceinline__ void vec_dot_ptq1_0_q8_1_multi(const void * __
         const uint32_t w1 = v * 3;
         v                 = w1 & 0x00FF00FF;
 
+#if defined(GGML_USE_HIP) && defined(__HIP_DEVICE_COMPILE__)
+        const int q = (int) __builtin_amdgcn_perm(w1, w0, 0x07050301u);
+#else
         const int q = __byte_perm(w0, w1, 0x7531);
+#endif
 #    pragma unroll
         for (int j = 0; j < ncols_dst; ++j) {
             const int u = PTQ1_U(j, 3, 6 + t / 2);
@@ -1002,7 +1025,6 @@ static __device__ __forceinline__ void vec_dot_ptq1_0_q8_1_multi(const void * __
 #    undef PTQ1_U
 #    undef PTQ1_DS
 }
-#endif
 
 // PTQ1_0 x Q8_1. One call consumes the full 128-weight block.
 static __device__ __forceinline__ float vec_dot_ptq1_0_q8_1(const void * __restrict__ vbq,
