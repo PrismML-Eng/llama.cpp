@@ -3654,7 +3654,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
         static const int  fewrow_max = getenv("GGML_METAL_PQ2_0_FEWROW_MAX") ? atoi(getenv("GGML_METAL_PQ2_0_FEWROW_MAX")) : 32;
         static const int  fewrow_cfg = getenv("GGML_METAL_PQ2_0_FEWROW_CFG") ? atoi(getenv("GGML_METAL_PQ2_0_FEWROW_CFG")) : 0;
 
-        if (fewrow_on && props_dev->has_tensor &&
+        if (fewrow_on && props_dev->has_tensor && props_dev->has_tensor_coop &&
             op->src[0]->type == GGML_TYPE_PQ2_0 && op->src[1]->type == GGML_TYPE_F32 &&
             ne11 >= fewrow_min && ne11 <= fewrow_max &&
             ne00 % 128 == 0 && // QK_PQ2_0

@@ -464,6 +464,9 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
     if (ggml_metal_device_get_props(dev)->has_tensor) {
         [prep setObject:@"1" forKey:@"GGML_METAL_HAS_TENSOR"];
     }
+    if (ggml_metal_device_get_props(dev)->has_tensor_coop) {
+        [prep setObject:@"1" forKey:@"GGML_METAL_HAS_TENSOR_COOP"];
+    }
 #if GGML_METAL_EMBED_LIBRARY
     [prep setObject:@"1" forKey:@"GGML_METAL_EMBED_LIBRARY"];
 #endif
@@ -1246,6 +1249,53 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                     }
                 }
 
+                // left/right input cooperative tensors (used by the PQ2_0 fewrow kernel) are absent
+                // from older MetalPerformancePrimitives (e.g. macOS 26.1); probe them separately so
+                // only that kernel is dropped instead of the whole tensor API
+                dev->props.has_tensor_coop = false;
+                if (dev->props.has_tensor) {
+                    const char * src_tensor_coop = "\n"
+                        "#include <metal_stdlib> \n"
+                        "#include <metal_tensor> \n"
+                        "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h> \n"
+                        " \n"
+                        "using namespace metal; \n"
+                        " \n"
+                        "kernel void dummy_kernel( \n"
+                        "    device float * C [[buffer(0)]], \n"
+                        "    ushort tiisg [[thread_index_in_simdgroup]]) \n"
+                        "{ \n"
+                        "    constexpr auto desc = mpp::tensor_ops::matmul2d_descriptor( \n"
+                        "        16, 32, 16, false, true, true, \n"
+                        "        mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate); \n"
+                        "    mpp::tensor_ops::matmul2d<desc, execution_simdgroup> mm; \n"
+                        " \n"
+                        "    auto cA = mm.get_left_input_cooperative_tensor<half, half, float>(); \n"
+                        "    auto cB = mm.get_right_input_cooperative_tensor<half, half, float>(); \n"
+                        "    auto cC = mm.get_destination_cooperative_tensor<remove_addrspace_t<decltype(cA)>, remove_addrspace_t<decltype(cB)>, float>(); \n"
+                        " \n"
+                        "    for (short i = 0; i < 8;  ++i) { cA[i] = (half) 1.0h; } \n"
+                        "    for (short i = 0; i < 16; ++i) { cB[i] = (half) 1.0h; cC[i] = 0.0f; } \n"
+                        "    mm.run(cA, cB, cC); \n"
+                        "    C[tiisg] = cC[0]; \n"
+                        "}";
+
+                    GGML_LOG_INFO("%s: testing tensor API for input cooperative tensors\n", __func__);
+                    ggml_metal_library_t lib = ggml_metal_library_init_from_source(dev, src_tensor_coop, false);
+                    if (lib == NULL) {
+                        GGML_LOG_WARN("%s: - input cooperative tensors are not supported in this environment - disabling PQ2_0 fewrow kernels\n", __func__);
+                    } else {
+                        struct ggml_metal_pipeline_with_params ppl = ggml_metal_library_compile_pipeline(lib, "dummy_kernel", "dummy_kernel", nil);
+                        if (ppl.pipeline) {
+                            dev->props.has_tensor_coop = true;
+                        } else {
+                            GGML_LOG_WARN("%s: - input cooperative tensors are not supported in this environment - disabling PQ2_0 fewrow kernels\n", __func__);
+                        }
+
+                        ggml_metal_library_free(lib);
+                    }
+                }
+
                 // try to compile a dummy kernel to determine if the tensor API is supported for bfloat
                 if (dev->props.has_tensor && dev->props.has_bfloat) {
                     const char * src_tensor_bf16 = "\n"
@@ -1389,6 +1439,7 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                 GGML_LOG_INFO("%s: has unified memory    = %s\n", __func__, dev->props.has_unified_memory      ? "true" : "false");
                 GGML_LOG_INFO("%s: has bfloat            = %s\n", __func__, dev->props.has_bfloat              ? "true" : "false");
                 GGML_LOG_INFO("%s: has tensor            = %s\n", __func__, dev->props.has_tensor              ? "true" : "false");
+                GGML_LOG_INFO("%s: has tensor coop. in.  = %s\n", __func__, dev->props.has_tensor_coop         ? "true" : "false");
                 GGML_LOG_INFO("%s: use residency sets    = %s\n", __func__, dev->props.use_residency_sets      ? "true" : "false");
                 GGML_LOG_INFO("%s: use shared buffers    = %s\n", __func__, dev->props.use_shared_buffers      ? "true" : "false");
 
@@ -2005,7 +2056,8 @@ const struct ggml_metal_device_props * ggml_metal_device_get_props(ggml_metal_de
 }
 
 static void ggml_metal_device_disable_tensor(ggml_metal_device_t dev) {
-    dev->props.has_tensor = false;
+    dev->props.has_tensor      = false;
+    dev->props.has_tensor_coop = false;
 }
 
 struct ggml_metal_fusion_info * ggml_metal_device_get_fusion_info(ggml_metal_device_t dev) {
