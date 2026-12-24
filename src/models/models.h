@@ -2628,16 +2628,40 @@ struct llama_model_qwen35 : public llama_model_base {
                     ggml_tensor * cur,
                     ggml_tensor * inp_pos,
                             int * sections,
-                            int   il);
+                            int   il,
+                            int   c_il = -1);
 
         ggml_tensor * build_layer_attn_linear(
              llm_graph_input_rs * inp,
                     ggml_tensor * cur,
-                            int   il);
+                            int   il,
+                            int   c_il = -1);
 
         ggml_tensor * build_layer_ffn(
                     ggml_tensor * cur,
                             int   il);
+
+        ggml_tensor * build_rms_match(
+                    ggml_tensor * src,
+                    ggml_tensor * ref,
+                    ggml_tensor * eps_1e6);
+
+        ggml_tensor * build_workspace_entry(
+                    const struct llama_loop_workspace_entry & we,
+                    ggml_tensor * eps_1e6,
+                    ggml_tensor * anchor,
+                    ggml_tensor * s_prev);
+
+        ggml_tensor * build_cross_pass_mixer(
+                    const struct llama_loop_cross_pass_mixer & mx,
+                    ggml_tensor * x,
+                    ggml_tensor * m_prev);
+
+        ggml_tensor * build_loop_cd(
+                    ggml_tensor * m_prev,
+                    ggml_tensor * m_ref,
+                    ggml_tensor * omega_mask,
+                    ggml_tensor * eps_1e6);
 
         ggml_tensor * build_norm_gated(
                     ggml_tensor * input,

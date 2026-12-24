@@ -3071,6 +3071,49 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ));
     add_opt(common_arg(
+        {"--loop-sidecar"}, "FNAME",
+        "path to Looped-Qwen3.8 GGUF sidecar adapter (converted via convert_looped_qwen_to_gguf.py)",
+        [](common_params & params, const std::string & value) {
+            params.loop_sidecar = value;
+        }
+    ).set_env("LLAMA_ARG_LOOP_SIDECAR"));
+    add_opt(common_arg(
+        {"--loop-passes"}, "N",
+        "recurrent core passes T for --loop-sidecar (1 = identity control, 2 or 3 typical; default: 3)",
+        [](common_params & params, int value) {
+            params.loop_passes = value;
+        }
+    ).set_env("LLAMA_ARG_LOOP_PASSES"));
+    add_opt(common_arg(
+        {"--loop-cd-omega"}, "FLOAT",
+        "LoopCD-Hidden extrapolation weight omega (default: auto 0.15 for T>=3, 0.25 for T==2; 0 disables)",
+        [](common_params & params, const std::string & value) {
+            params.loop_cd_omega = std::stof(value);
+        }
+    ).set_env("LLAMA_ARG_LOOP_CD_OMEGA"));
+    add_opt(common_arg(
+        {"--loop-cd-ref"}, "MODE",
+        "LoopCD-Hidden reference pass: auto, prev, or first (default: auto)",
+        [](common_params & params, const std::string & value) {
+            if (value == "auto") {
+                params.loop_cd_ref = -1;
+            } else if (value == "prev") {
+                params.loop_cd_ref = 0;
+            } else if (value == "first") {
+                params.loop_cd_ref = 1;
+            } else {
+                throw std::invalid_argument("invalid --loop-cd-ref (expected auto|prev|first)");
+            }
+        }
+    ).set_env("LLAMA_ARG_LOOP_CD_REF"));
+    add_opt(common_arg(
+        {"--loop-cd-thinking"}, "0|1",
+        "gate LoopCD-Hidden to <think>...</think> spans (1 = enabled, 0 = all tokens; default: 1)",
+        [](common_params & params, int value) {
+            params.loop_cd_thinking = value ? 1 : 0;
+        }
+    ).set_env("LLAMA_ARG_LOOP_CD_THINKING"));
+    add_opt(common_arg(
         {"-a", "--alias"}, "STRING",
         "set model name aliases, comma-separated (to be used by API)",
         [](common_params & params, const std::string & value) {

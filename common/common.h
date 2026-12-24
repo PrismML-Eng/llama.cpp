@@ -9,6 +9,7 @@
 #include "llama.h"
 
 #include <array>
+#include <cmath>
 #include <list>
 #include <set>
 #include <sstream>
@@ -554,6 +555,15 @@ struct common_params {
 
     bool lora_init_without_apply = false; // only load lora to memory, but do not apply it to ctx (user can manually apply lora later using llama_adapter_lora_apply)
     std::vector<common_adapter_lora_info> lora_adapters; // lora adapter path with user defined scale
+
+    // Looped Qwen3.8-27B sidecar configuration
+    std::string loop_sidecar;
+    int32_t     loop_passes         = 0;     // <= 0: auto (3 when sidecar set)
+    float       loop_cd_omega       = NAN;   // NaN: auto (0.15 for T>=3, 0.25 for T==2)
+    int32_t     loop_cd_ref         = -1;    // -1: auto, 0: prev, 1: first
+    int32_t     loop_cd_thinking    = 1;     // 1: gate LoopCD to <think> spans, 0: all tokens
+    int32_t     loop_think_start_id = -1;    // < 0: auto-detect
+    int32_t     loop_think_end_id   = -1;    // < 0: auto-detect
 
     std::vector<common_control_vector_load_info> control_vectors; // control vector with user defined scale
 

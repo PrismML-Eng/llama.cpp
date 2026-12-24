@@ -5,6 +5,7 @@
 
 #include "llama-chat.h"
 #include "llama-context.h"
+#include "llama-looped.h"
 #include "llama-mmap.h"
 #include "llama-vocab.h"
 #include "llama-model-loader.h"
@@ -356,6 +357,14 @@ static std::pair<int, llama_model *> llama_model_load(struct gguf_context * meta
             model->load_vocab(ml);
         } catch(const std::exception & e) {
             throw std::runtime_error("error loading model vocabulary: " + std::string(e.what()));
+        }
+
+        if (params.loop_sidecar_path && params.loop_sidecar_path[0] != '\0') {
+            if (model->arch != LLM_ARCH_QWEN35) {
+                throw std::runtime_error(format("loop_sidecar_path is only supported for qwen35 models, got '%s'", llm_arch_name(model->arch)));
+            }
+            model->looped = std::make_unique<llama_looped_adapter>();
+            model->looped->load_meta(params.loop_sidecar_path, params, model->hparams, model->vocab);
         }
 
         model->load_stats(ml);

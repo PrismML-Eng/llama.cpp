@@ -355,6 +355,15 @@ extern "C" {
         // override key-value pairs of the model meta data
         const struct llama_model_kv_override * kv_overrides;
 
+        // Looped Qwen3.8-27B sidecar GGUF path and runtime controls (NULL = disabled)
+        const char * loop_sidecar_path;
+        int32_t loop_passes;         // <= 0: auto (3 when sidecar set); 1: identity control; >= 2: T passes
+        float   loop_cd_omega;       // NaN: auto (0.15 for T>=3, 0.25 for T==2); 0.0 disables LoopCD-Hidden
+        int32_t loop_cd_ref;         // -1: auto (first at T=2, prev at T>=3); 0: prev; 1: first
+        int32_t loop_cd_thinking;    // 1: gate LoopCD-Hidden to <think>...</think> spans; 0: apply to all tokens
+        int32_t loop_think_start_id; // < 0: auto-detect <think> from vocab
+        int32_t loop_think_end_id;   // < 0: auto-detect </think> from vocab
+
         // Keep the booleans together to avoid misalignment during copy-by-value.
         bool vocab_only;      // only load the vocabulary, no weights
         bool check_tensors;   // validate model tensor data

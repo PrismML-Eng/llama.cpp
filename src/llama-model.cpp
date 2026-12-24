@@ -4,6 +4,7 @@
 #include "llama-ext.h"
 #include "llama-hparams.h"
 #include "llama-impl.h"
+#include "llama-looped.h"
 #include "llama-mmap.h"
 #include "llama-cparams.h"
 #include "llama-model-loader.h"
@@ -2057,6 +2058,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     if (ml.no_alloc) {
+        if (looped) {
+            looped->init_device_tensors(*this, true);
+        }
         return true;
     }
 
@@ -2082,6 +2086,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     load_tensors_hadamard();
+
+    if (looped) {
+        looped->init_device_tensors(*this, false);
+    }
 
     return true;
 }
@@ -2488,19 +2496,24 @@ llama_split_mode llama_model::split_mode() const {
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_model::memory_breakdown() const {
     std::map<ggml_backend_buffer_type_t, size_t> ret;
-    for (const auto & [ctx, bufs] : pimpl->ctxs_bufs) {
-        if (hparams.no_alloc) {
-            GGML_ASSERT(bufs.size() == 1);
-            ggml_backend_buffer_t buf = bufs[0].get();
-            GGML_ASSERT(ggml_backend_buffer_get_base(buf) == nullptr);
-            ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf);
-            ret[buft] += ggml_backend_alloc_ctx_tensors_from_buft_size(ctx.get(), buft);
-        } else {
-            for (const auto & buf : bufs) {
-                // GGML_ASSERT(ggml_backend_buffer_get_base(buf.get()) != nullptr); // multi_buffer does not have a defined base
-                ret[ggml_backend_buffer_get_type(buf.get())] += ggml_backend_buffer_get_size(buf.get());
+    auto accum = [&](const auto & vec) {
+        for (const auto & [ctx, bufs] : vec) {
+            if (hparams.no_alloc) {
+                GGML_ASSERT(bufs.size() == 1);
+                ggml_backend_buffer_t buf = bufs[0].get();
+                GGML_ASSERT(ggml_backend_buffer_get_base(buf) == nullptr);
+                ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf);
+                ret[buft] += ggml_backend_alloc_ctx_tensors_from_buft_size(ctx.get(), buft);
+            } else {
+                for (const auto & buf : bufs) {
+                    ret[ggml_backend_buffer_get_type(buf.get())] += ggml_backend_buffer_get_size(buf.get());
+                }
             }
         }
+    };
+    accum(pimpl->ctxs_bufs);
+    if (looped) {
+        accum(looped->ctxs_bufs);
     }
     return ret;
 }
@@ -2734,7 +2747,10 @@ void llama_model::print_info() const {
 }
 
 ggml_backend_dev_t llama_model::dev_layer(int il) const {
-    return pimpl->dev_layer.at(il).dev;
+    const int mapped = (il >= (int) hparams.n_layer_all && il < (int) hparams.n_layer_all_cache())
+        ? (int) hparams.map_cache_layer((uint32_t) il)
+        : il;
+    return pimpl->dev_layer.at(mapped).dev;
 }
 
 ggml_backend_dev_t llama_model::dev_output() const {
@@ -3186,10 +3202,10 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         };
                     } else if (arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_MINIMAX_01) {
                         filter_attn = [&](uint32_t il) {
-                            return il < hparams.n_layer() && !hparams.is_recr(il);
+                            return (il < hparams.n_layer() || il >= hparams.n_layer_all) && !hparams.is_recr(il);
                         };
                         filter_recr = [&](uint32_t il) {
-                            return il < hparams.n_layer() && hparams.is_recr(il);
+                            return (il < hparams.n_layer() || il >= hparams.n_layer_all) && hparams.is_recr(il);
                         };
 
                         if (arch == LLM_ARCH_QWEN4EXP && hparams.indexer_head_size > 0) {
@@ -3289,14 +3305,14 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                     }
 
                     if (mtp_on_hybrid_qwen || mtp_on_hybrid_nemotron) {
-                        filter = [&](uint32_t il) { return il >= hparams.n_layer(); };
+                        filter = [&](uint32_t il) { return il >= hparams.n_layer() && il < hparams.n_layer_all; };
                     }
 
                     // don't filter when n_layer_nextn is repurposed for a router layer the trunk attends
                     // or when a model is entirely n_layer_nextn layers and has no trunk
                     if (hparams.n_layer_nextn > 0 && hparams.n_layer() > 0 && hparams.router_layer < 0) {
                         if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
-                            filter = [&](uint32_t il) { return il >= hparams.n_layer(); };
+                            filter = [&](uint32_t il) { return il >= hparams.n_layer() && il < hparams.n_layer_all; };
                         } else {
                             filter = [&](uint32_t il) { return il <  hparams.n_layer(); };
                         }
@@ -3424,6 +3440,13 @@ llama_model_params llama_model_default_params() {
         /*.progress_callback           =*/ nullptr,
         /*.progress_callback_user_data =*/ nullptr,
         /*.kv_overrides                =*/ nullptr,
+        /*.loop_sidecar_path           =*/ nullptr,
+        /*.loop_passes                 =*/ 0,
+        /*.loop_cd_omega               =*/ NAN,
+        /*.loop_cd_ref                 =*/ -1,
+        /*.loop_cd_thinking            =*/ 1,
+        /*.loop_think_start_id         =*/ -1,
+        /*.loop_think_end_id           =*/ -1,
         /*.vocab_only                  =*/ false,
         /*.check_tensors               =*/ false,
         /*.use_extra_bufts             =*/ true,

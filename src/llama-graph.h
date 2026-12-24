@@ -4,6 +4,7 @@
 #include "llama-batch.h"
 #include "llama-hparams.h"
 #include "llama-adapter.h"
+#include "llama-looped.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -175,6 +176,23 @@ public:
     ggml_tensor * feat = nullptr; // F32 [128, n_tokens]
 
     std::vector<float> v_feat;
+};
+
+class llm_graph_input_loop_cd : public llm_graph_input_i {
+public:
+    llm_graph_input_loop_cd(
+        const llama_looped_adapter * looped,
+        llama_loop_cd_state * state) : looped(looped), state(state) {}
+
+    virtual ~llm_graph_input_loop_cd() = default;
+
+    void set_input(const llama_ubatch * ubatch) override;
+    bool can_reuse(const llm_graph_params & params) override;
+
+    ggml_tensor * omega_mask = nullptr; // F32 [1, n_tokens]
+
+    const llama_looped_adapter * looped = nullptr;
+    llama_loop_cd_state * state = nullptr;
 };
 
 class llm_graph_input_embd : public llm_graph_input_i {
@@ -882,6 +900,9 @@ struct llm_graph_params {
     const llama_hadamard * hdmd = nullptr;
     ggml_tensor * mtp_chain_embd = nullptr;
 
+    const llama_looped_adapter * looped        = nullptr;
+    llama_loop_cd_state        * loop_cd_state = nullptr;
+
     std::map<llama_seq_id, llama_sampler *> samplers;
 
     static bool samplers_equal(
@@ -1177,6 +1198,12 @@ struct llm_graph_context {
     int64_t                  dspark_ctx_width;
 
     const llama_hadamard * hdmd;
+
+    const llama_looped_adapter * looped;
+    llama_loop_cd_state        * loop_cd_state;
+
+    // Active per-pass / coda loop LoRAs set transiently while building qwen35 loop passes
+    mutable const llama_loop_lora_map * loop_loras_cur = nullptr;
 
     std::map<llama_seq_id, llama_sampler *> samplers;
 
