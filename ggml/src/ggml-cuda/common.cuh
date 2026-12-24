@@ -1711,12 +1711,16 @@ struct ggml_cuda_fwht_q8 {
     int64_t               ne0    = 0;       // padded row width the quantizer wrote (what the mat-vec expects)
     int64_t               ncols  = 0;       // rows quantized (src1->ne[1] of every consumer)
     const void *          data   = nullptr; // the q8_1 rows: the transform's own output buffer, or a pool block
-                                            // held for the rest of the graph when that buffer aliases the input
+                                            // held until its last consumer when that buffer aliases the input
 };
 
 struct ggml_cuda_fwht_q8_context {
     std::unordered_map<const ggml_tensor *, ggml_cuda_fwht_q8> entries;
-    std::vector<std::unique_ptr<ggml_cuda_pool_alloc<char>>> held; // released at reset(), newest first (VMM pool is LIFO)
+    struct held_block {
+        std::unique_ptr<ggml_cuda_pool_alloc<char>> blk;
+        int last_use; // index of the last node that reads the rows
+    };
+    std::vector<held_block> held; // released newest first (VMM pool is LIFO)
     // nodes a fusion already computed ahead of their position in the graph (ggml_cuda_try_fuse look-ahead);
     // the evaluation loop skips them
     std::unordered_set<const ggml_tensor *> precomputed;
@@ -1731,6 +1735,17 @@ struct ggml_cuda_fwht_q8_context {
         entries.clear();
         precomputed.clear();
         while (!held.empty()) {
+            held.pop_back();
+        }
+    }
+
+    void hold(std::unique_ptr<ggml_cuda_pool_alloc<char>> blk, const int last_use) {
+        held.push_back({ std::move(blk), last_use });
+    }
+
+    // give back the blocks whose last consumer comes before node i, so that the layers of a graph share them
+    void release_before(const int i) {
+        while (!held.empty() && held.back().last_use < i) {
             held.pop_back();
         }
     }
