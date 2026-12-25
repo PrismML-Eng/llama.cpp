@@ -2405,6 +2405,119 @@ void dequantize_row_ptq1_0(const block_ptq1_0 * GGML_RESTRICT x, float * GGML_RE
     }
 }
 
+void dequantize_row_ptq1_g(const block_ptq1_g * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_PTQ1_G == 0);
+    const int64_t nb = k / QK_PTQ1_G;
+
+    static const float   gain_table[4]    = { GGML_PTQ1_G_GAIN_TABLE };
+    static const float   scale_table[256] = { GGML_PTQ1_G_SCALE_TABLE };
+    static const uint8_t pow3[6]          = { 1, 3, 9, 27, 81, 243 };
+
+    for (int64_t i = 0; i < nb; ++i) {
+        const float sc = scale_table[x[i].s];
+
+        int8_t q[QK_PTQ1_G];
+        int o = 0;
+        size_t j = 0;
+        for (size_t st = 0; st < 3; ++st) {
+            const size_t c = ptq1_0_stages[st];
+            for (; j + c <= sizeof(x->qs); j += c) {
+                for (size_t n = 0; n < 5; ++n) {
+                    for (size_t m = 0; m < c; ++m) {
+                        const uint8_t v  = x[i].qs[j + m] * pow3[n];
+                        const int16_t xi = ((uint16_t) v * 3) >> 8;
+                        q[o++] = (int8_t) (xi - 1);
+                    }
+                }
+            }
+        }
+        for (size_t n = 0; n < 4; ++n) {
+            for (size_t h = 0; h < sizeof(x->qh); ++h) {
+                const uint8_t v  = x[i].qh[h] * pow3[n];
+                const int16_t xi = ((uint16_t) v * 3) >> 8;
+                q[o++] = (int8_t) (xi - 1);
+            }
+        }
+        assert(o == QK_PTQ1_G);
+
+        for (int c = 0; c < QK_PTQ1_G / 16; ++c) {
+            const int gi  = (x[i].g[c >> 2] >> (2 * (c & 3))) & 3;
+            const float a = sc * gain_table[gi];
+            for (int e = 0; e < 16; ++e) {
+                *y++ = (float) q[16*c + e] * a;
+            }
+        }
+    }
+}
+
+// Test-only encoder used by test-backend-ops; production weights are repacked from TQ1_G.
+size_t quantize_ptq1_g(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
+    (void) quant_weights;
+    assert(n_per_row % QK_PTQ1_G == 0);
+    static const float gain_table[4]    = { GGML_PTQ1_G_GAIN_TABLE };
+    static const float scale_table[256] = { GGML_PTQ1_G_SCALE_TABLE };
+    const int64_t nb = nrow * n_per_row / QK_PTQ1_G;
+    block_ptq1_g * y = (block_ptq1_g *) dst;
+    for (int64_t i = 0; i < nb; ++i) {
+        const float * xb = src + i * QK_PTQ1_G;
+        memset(&y[i], 0, sizeof(block_ptq1_g));
+        float amean = 0.0f;
+        for (int j = 0; j < QK_PTQ1_G; ++j) {
+            amean += fabsf(xb[j]);
+        }
+        amean /= (float) QK_PTQ1_G;
+        int s = amean > 0.0f ? (int) lroundf(24.0f * log2f(amean)) + 128 : 0;
+        s = s < 0 ? 0 : (s > 255 ? 255 : s);
+        y[i].s = (uint8_t) s;
+        const float sc = scale_table[s];
+        uint8_t trit[QK_PTQ1_G];
+        for (int c = 0; c < QK_PTQ1_G / 16; ++c) {
+            int best = 0;
+            float best_err = INFINITY;
+            for (int g = 0; g < 4; ++g) {
+                const float a = sc * gain_table[g];
+                float err = 0.0f;
+                for (int e = 0; e < 16; ++e) {
+                    const float v = xb[16*c + e];
+                    const float t = fminf(1.0f, fmaxf(-1.0f, roundf(v / a)));
+                    err += (v - t * a) * (v - t * a);
+                }
+                if (err < best_err) {
+                    best_err = err;
+                    best = g;
+                }
+            }
+            y[i].g[c >> 2] |= (uint8_t) (best << (2 * (c & 3)));
+            const float a = sc * gain_table[best];
+            for (int e = 0; e < 16; ++e) {
+                trit[16*c + e] = (uint8_t) (fminf(1.0f, fmaxf(-1.0f, roundf(xb[16*c + e] / a))) + 1.0f);
+            }
+        }
+        for (int m = 0; m < 16; ++m) {
+            int v = 0;
+            for (int n = 0; n < 5; ++n) {
+                v = v * 3 + trit[16*n + m];
+            }
+            y[i].qs[m] = (uint8_t) ((v * 256 + 242) / 243);
+        }
+        for (int m = 0; m < 8; ++m) {
+            int v = 0;
+            for (int n = 0; n < 5; ++n) {
+                v = v * 3 + trit[80 + 8*n + m];
+            }
+            y[i].qs[16 + m] = (uint8_t) ((v * 256 + 242) / 243);
+        }
+        for (int m = 0; m < 2; ++m) {
+            int v = 0;
+            for (int n = 0; n < 4; ++n) {
+                v = v * 3 + trit[120 + 2*n + m];
+            }
+            y[i].qh[m] = (uint8_t) ((v * 256 + 80) / 81);
+        }
+    }
+    return nrow * ggml_row_size(GGML_TYPE_PTQ1_G, n_per_row);
+}
+
 size_t quantize_ptq1_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
     (void)quant_weights; // ternary codes come from the weights themselves; an imatrix has no role
     const size_t row_size = ggml_row_size(GGML_TYPE_PTQ1_0, n_per_row);
@@ -5812,6 +5925,8 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_ptq1_0, data, nb);
             } break;
+        case GGML_TYPE_PTQ1_G:
+            break; // all byte patterns decode to finite weights
         case GGML_TYPE_Q4_0:
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_q4_0, data, nb);

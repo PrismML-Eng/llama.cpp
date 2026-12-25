@@ -24,6 +24,9 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
         case GGML_TYPE_PTQ1_0:
             mul_mat_q_case<GGML_TYPE_PTQ1_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
+        case GGML_TYPE_PTQ1_G:
+            mul_mat_q_case<GGML_TYPE_PTQ1_G, GGML_PREC_Q8>(ctx, args, stream);
+            break;
 #endif
         case GGML_TYPE_Q4_0:
             mul_mat_q_case<GGML_TYPE_Q4_0, GGML_PREC_Q8>(ctx, args, stream);
@@ -518,6 +521,7 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     switch (type) {
 #if !defined(GGML_USE_HIP)
         case GGML_TYPE_PTQ1_0:
+        case GGML_TYPE_PTQ1_G:
             mmq_supported = turing_mma_available(cc);
             break;
 #endif
@@ -569,7 +573,7 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     }
 
 #if !defined(GGML_USE_HIP)
-    if (type == GGML_TYPE_PTQ1_0) {
+    if (type == GGML_TYPE_PTQ1_0 || type == GGML_TYPE_PTQ1_G) {
         // the fp16 dequantize + cuBLAS fallback is the source of PTQ1_0's extra error on CUDA, so
         // the MMQ tile path runs at every batch by default; the env var is the A/B knob for
         // deployments that prefer cuBLAS's ~7% at pp512 over the accuracy

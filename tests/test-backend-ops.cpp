@@ -12972,6 +12972,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // PTQ1_G: PT mat-vec (1..4), PT/MMQ boundary (5..8), MMQ tensor core (16..128), get_rows
+    for (int n : {1, 2, 3, 4, 5, 8, 16, 64, 128}) {
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 64, n, 4096, {1, 1}, {1, 1}));
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 67, n, 6656, {1, 1}, {1, 1}));
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 128, n, 512, {1, 1}, {1, 1}));
+    }
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 7, 3, 384, {2, 2}, {2, 1}));
+    test_cases.emplace_back(new test_get_rows(GGML_TYPE_PTQ1_G, 256, 5, 4, 1, 1, false));
+
     // PTQ1_0 small batches, row tails and broadcast dimensions.
     for (int n : {1, 2, 3, 4, 8}) {
         for (int k : {128, 384, 5120}) {

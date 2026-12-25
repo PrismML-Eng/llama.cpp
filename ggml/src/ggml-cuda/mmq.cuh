@@ -70,6 +70,7 @@ static mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(const ggml_type type_x) {
         case GGML_TYPE_PQ2_0:
 #if !defined(GGML_USE_HIP)
         case GGML_TYPE_PTQ1_0:
+        case GGML_TYPE_PTQ1_G:
 #endif
             return MMQ_Q8_1_DS_LAYOUT_D4;
         case GGML_TYPE_Q4_0:
@@ -414,6 +415,7 @@ static constexpr __host__ __device__ tile_x_sizes mmq_get_dp4a_tile_x_sizes(ggml
             return MMQ_DP4A_TXS_Q8_0;
 #if !defined(GGML_USE_HIP)
         case GGML_TYPE_PTQ1_0:
+        case GGML_TYPE_PTQ1_G:
             return MMQ_DP4A_TXS_Q8_0;
 #endif
         case GGML_TYPE_Q4_0:    return MMQ_DP4A_TXS_Q4_0;
@@ -626,6 +628,10 @@ static constexpr __device__ ggml_cuda_mmq_util_funcs ggml_cuda_mmq_get_util_func
                 return ggml_cuda_mmq_util_funcs(VDR_PTQ1_0_Q8_1_MMQ, ggml_cuda_mmq_load_tiles_ptq1_0<type, J, fallback>,
                                                 ggml_cuda_mmq_vec_dot_q8_0_q8_1_dp4a<type, J, fallback>,
                                                 ggml_cuda_mmq_write_back_dp4a<type, J, fallback, prec_src1>);
+            case GGML_TYPE_PTQ1_G:
+                return ggml_cuda_mmq_util_funcs(VDR_PTQ1_G_Q8_1_MMQ, ggml_cuda_mmq_load_tiles_ptq1_g<type, J, fallback>,
+                                                ggml_cuda_mmq_vec_dot_q8_0_q8_1_dp4a<type, J, fallback>,
+                                                ggml_cuda_mmq_write_back_dp4a<type, J, fallback, prec_src1>);
 #endif
             case GGML_TYPE_Q4_0:
                 return ggml_cuda_mmq_util_funcs(
@@ -814,6 +820,11 @@ static constexpr __device__ ggml_cuda_mmq_util_funcs ggml_cuda_mmq_get_util_func
             return ggml_cuda_mmq_util_funcs(
                 -1, ggml_cuda_mmq_load_tiles_ptq1_0<type, J, fallback>,
                 ggml_cuda_mmq_vec_dot_ptq1_0_q8_1_mma<type, J, fallback, MMQ_Q8_1_DS_LAYOUT_D4>,
+                ggml_cuda_mmq_write_back_mma<type, J, fallback, prec_src1, false>);
+        case GGML_TYPE_PTQ1_G:
+            return ggml_cuda_mmq_util_funcs(
+                -1, ggml_cuda_mmq_load_tiles_ptq1_g<type, J, fallback>,
+                ggml_cuda_mmq_vec_dot_ptq1_g_q8_1_mma<type, J, fallback, MMQ_Q8_1_DS_LAYOUT_D4>,
                 ggml_cuda_mmq_write_back_mma<type, J, fallback, prec_src1, false>);
 #endif
         case GGML_TYPE_Q4_0:
@@ -1779,6 +1790,7 @@ extern DECL_MMQ_CASE(GGML_TYPE_Q2_0);
 extern DECL_MMQ_CASE(GGML_TYPE_PQ2_0);
 #if !defined(GGML_USE_HIP)
 extern DECL_MMQ_CASE(GGML_TYPE_PTQ1_0);
+extern DECL_MMQ_CASE(GGML_TYPE_PTQ1_G);
 #endif
 extern DECL_MMQ_CASE(GGML_TYPE_Q4_0);
 extern DECL_MMQ_CASE(GGML_TYPE_Q4_1);

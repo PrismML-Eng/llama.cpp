@@ -3626,7 +3626,7 @@ static bool ggml_cuda_fwht_q8_find_uses(const ggml_cgraph * cgraph, const int i_
                 continue;
             }
             const ggml_type ct = t->src[0] ? t->src[0]->type : GGML_TYPE_COUNT;
-            const bool type_ok = ct == GGML_TYPE_PTQ1_0 || (accept_pq2 && ct == GGML_TYPE_PQ2_0);
+            const bool type_ok = ct == GGML_TYPE_PTQ1_0 || ct == GGML_TYPE_PTQ1_G || (accept_pq2 && ct == GGML_TYPE_PQ2_0);
             if (t->op != GGML_OP_MUL_MAT || s != 1 || !type_ok || (wtype != GGML_TYPE_COUNT && ct != wtype) ||
                     ggml_get_op_params_i32(t, 1) == GGML_HINT_SRC0_IS_HADAMARD ||
                     t->type != GGML_TYPE_F32 || src->type != GGML_TYPE_F32 || !ggml_is_contiguous(src) ||
@@ -3692,7 +3692,7 @@ static bool ggml_cuda_fwht_mmq_find_uses(const ggml_cgraph * cgraph, const int i
                 continue;
             }
             const ggml_type ct = t->src[0] ? t->src[0]->type : GGML_TYPE_COUNT;
-            if (t->op != GGML_OP_MUL_MAT || s != 1 || (ct != GGML_TYPE_PTQ1_0 && ct != GGML_TYPE_PQ2_0) ||
+            if (t->op != GGML_OP_MUL_MAT || s != 1 || (ct != GGML_TYPE_PTQ1_0 && ct != GGML_TYPE_PTQ1_G && ct != GGML_TYPE_PQ2_0) ||
                     ggml_get_op_params_i32(t, 1) == GGML_HINT_SRC0_IS_HADAMARD ||
                     t->type != GGML_TYPE_F32 || src->type != GGML_TYPE_F32 || !ggml_is_contiguous(src) ||
                     src->ne[2] != 1 || src->ne[3] != 1 || t->src[0]->ne[2] != 1 || t->src[0]->ne[3] != 1 ||
@@ -5661,7 +5661,7 @@ static bool ggml_cuda_hadamard_feeds_ptq1(const ggml_cgraph * cgraph, int i_mm) 
             continue;
         }
         if (t->op == GGML_OP_MUL_MAT && (t->src[1] == mm || t->src[1] == alias) && t->src[0] &&
-                t->src[0]->type == GGML_TYPE_PTQ1_0) {
+                (t->src[0]->type == GGML_TYPE_PTQ1_0 || t->src[0]->type == GGML_TYPE_PTQ1_G)) {
             return true;
         }
     }
@@ -7425,6 +7425,33 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     }
                 }
 
+                // Fuse trailing 1D row out_scale multiply directly into the PTQ1_G PT mat-vec epilogue
+                if (node->op == GGML_OP_MUL_MAT && !is_concurrent_event_active &&
+                        node->src[0] && node->src[0]->type == GGML_TYPE_PTQ1_G &&
+                        node->src[1] && node->src[1]->type == GGML_TYPE_F32 &&
+                        node->type == GGML_TYPE_F32 &&
+                        !(node->flags & GGML_TENSOR_FLAG_OUTPUT) &&
+                        ggml_is_contiguous(node) && ggml_is_contiguous(node->src[0]) && ggml_is_contiguous(node->src[1]) &&
+                        ggml_node_get_use_count(cgraph, i) == 1 &&
+                        i + 1 < cgraph->n_nodes && cgraph->nodes[i + 1]->op == GGML_OP_MUL) {
+                    ggml_tensor * mul = cgraph->nodes[i + 1];
+                    const ggml_tensor * sc = mul->src[0] == node ? mul->src[1] : (mul->src[1] == node ? mul->src[0] : nullptr);
+                    const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
+                    if (sc && sc != node && sc->type == GGML_TYPE_F32 &&
+                            mul->type == GGML_TYPE_F32 &&
+                            ggml_is_contiguous(sc) && ggml_is_contiguous(mul) &&
+                            ggml_are_same_shape(mul, node) &&
+                            sc->ne[0] == node->ne[0] && sc->ne[1] == 1 && sc->ne[2] == 1 && sc->ne[3] == 1 &&
+                            ggml_cuda_should_use_mmvq(GGML_TYPE_PTQ1_G, cc, node->src[1]->ne[1]) &&
+                            ggml_cuda_mmvq_ptq1_g_can_use_pt(node->src[0], mul)) {
+                        g_ggml_cuda_ptq1_g_out_scale = (const float *) sc->data;
+                        ggml_cuda_mul_mat_vec_q(*cuda_ctx, node->src[0], node->src[1], nullptr, mul);
+                        g_ggml_cuda_ptq1_g_out_scale = nullptr;
+                        i += 1;
+                        continue;
+                    }
+                }
+
                 // The normalized pre-attention residual is consumed only by a
                 // group of low-bit projections. Preserve residual + one scale per
                 // row and let their shared Q8 quantizer apply the norm weight.
@@ -8500,6 +8527,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q2_0:
                     case GGML_TYPE_PQ2_0:
                     case GGML_TYPE_PTQ1_0:
+                    case GGML_TYPE_PTQ1_G:
                     case GGML_TYPE_Q4_0:
                     case GGML_TYPE_Q4_1:
                     case GGML_TYPE_Q5_0:
@@ -8542,6 +8570,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q2_0:
                     case GGML_TYPE_PQ2_0:
                     case GGML_TYPE_PTQ1_0:
+                    case GGML_TYPE_PTQ1_G:
                     case GGML_TYPE_Q4_0:
                     case GGML_TYPE_Q4_1:
                     case GGML_TYPE_Q5_0:

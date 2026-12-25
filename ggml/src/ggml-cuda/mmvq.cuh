@@ -18,3 +18,4 @@ void ggml_cuda_op_mul_mat_vec_q(
     const int64_t src1_padded_row_size, cudaStream_t stream);
 
 bool ggml_cuda_mmvq_ptq1_0_can_fuse_mc(const ggml_tensor * src0, const ggml_tensor * dst);
+bool ggml_cuda_mmvq_ptq1_g_can_use_pt(const ggml_tensor * src0, const ggml_tensor * dst);

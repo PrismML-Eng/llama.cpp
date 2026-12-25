@@ -436,7 +436,8 @@ extern "C" {
         GGML_TYPE_PTQ1_0 = 143, // Prism-private ternary, group 128
         GGML_TYPE_PQ1_0  = 144, // Prism-private Q1_0 codec at group 64
         GGML_TYPE_PQ2_0M = 145, // Prism min/max (range-scale) Q2_0, group 128, KV-only
-        GGML_TYPE_COUNT   = 146,
+        GGML_TYPE_PTQ1_G = 146, // ternary, group 128, 2-bit gain per 16, uint8 log scale
+        GGML_TYPE_COUNT  = 147,
     };
 
     // [TAG_GGML_PREC]
@@ -495,6 +496,7 @@ extern "C" {
         GGML_FTYPE_MOSTLY_PQ2_0 = 128, // except 1d tensors (Prism-private group-128 Q2_0)
         GGML_FTYPE_MOSTLY_PTQ1_0 = 129, // except 1d tensors (Prism-private group-128 ternary)
         GGML_FTYPE_MOSTLY_PQ1_0 = 130, // except 1d tensors (Prism-private group-64 binary)
+        GGML_FTYPE_MOSTLY_PTQ1_G = 131, // except 1d tensors (group-128 ternary with per-16 gains)
     };
 
     // available tensor operations:
