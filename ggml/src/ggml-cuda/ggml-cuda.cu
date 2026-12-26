@@ -894,10 +894,76 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer, 
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
 
+#if defined(GGML_USE_HIP)
+static void * ggml_cuda_host_malloc(size_t size);
+
+// large hipMemcpyAsync reads into pageable memory can hang in the ROCm runtime, so read through a pinned buffer
+static bool ggml_cuda_get_tensor_n_pinned(const struct ggml_tensor * const * tensors, void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    constexpr size_t min_total_size  =  1 * 1024 * 1024;
+    constexpr size_t max_pinned_size = 16 * 1024 * 1024;
+
+    size_t total_size = 0;
+    for (size_t i = 0; i < n_tensors; i++) {
+        total_size += sizes[i];
+    }
+    if (total_size < min_total_size) {
+        return false;
+    }
+
+    const size_t pinned_size = std::min(total_size, max_pinned_size);
+    char * pinned = (char *) ggml_cuda_host_malloc(pinned_size);
+    if (pinned == nullptr) {
+        return false;
+    }
+
+    std::vector<std::pair<void *, size_t>> pending; // destination and size of each piece, in pinned buffer order
+    size_t used = 0;
+
+    auto flush = [&]() {
+        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+        const char * src = pinned;
+        for (const auto & [dst, size] : pending) {
+            memcpy(dst, src, size);
+            src += size;
+        }
+        pending.clear();
+        used = 0;
+    };
+
+    for (size_t i = 0; i < n_tensors; i++) {
+        for (size_t done = 0; done < sizes[i];) {
+            const size_t size = std::min(sizes[i] - done, pinned_size - used);
+            CUDA_CHECK(cudaMemcpyAsync(
+                pinned + used,
+                (const char *) tensors[i]->data + offsets[i] + done,
+                size,
+                cudaMemcpyDeviceToHost,
+                cudaStreamPerThread));
+            pending.emplace_back((char *) data[i] + done, size);
+            used += size;
+            done += size;
+            if (used == pinned_size) {
+                flush();
+            }
+        }
+    }
+    flush();
+
+    CUDA_CHECK(cudaFreeHost(pinned));
+    return true;
+}
+#endif
+
 static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer, const struct ggml_tensor * const * tensors, void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+
+#if defined(GGML_USE_HIP)
+    if (ggml_cuda_get_tensor_n_pinned(tensors, data, offsets, sizes, n_tensors)) {
+        return;
+    }
+#endif
 
     for (size_t i = 0; i < n_tensors; i++) {
         if (sizes[i] == 0) {
