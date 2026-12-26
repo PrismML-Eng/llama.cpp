@@ -162,6 +162,7 @@ extern "C" {
         LLAMA_FTYPE_MOSTLY_PQ2_0_LEGACY = 142, // pre-rename value for the same format, still found in published ggufs
         LLAMA_FTYPE_MOSTLY_PTQ1_0    = 143, // except 1d tensors (Prism group-128 ternary, 1.75 bpw)
         LLAMA_FTYPE_MOSTLY_PQ1_0     = 144, // except 1d tensors (Prism group-64 binary, 1.25 bpw)
+        LLAMA_FTYPE_MOSTLY_PTQ1_G    = 146, // except 1d tensors (group-128 ternary with per-16 gains, 1.81 bpw)
 
         LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
     };

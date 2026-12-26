@@ -75,6 +75,16 @@ static __device__ __forceinline__ void dequantize_ptq1_0(const void * vx, const 
     v.y = ptq1_0_trit(&x[ib], iqs + 1) * d;
 }
 
+// iqs is even, so both elements sit in the same 16-weight chunk
+static __device__ __forceinline__ void dequantize_ptq1_g(const void * vx, const int64_t ib, const int iqs, float2 & v) {
+    const block_ptq1_g * x = (const block_ptq1_g *) vx;
+    const int   c  = iqs >> 4;
+    const int   gi = (x[ib].g[c >> 2] >> (2 * (c & 3))) & 3;
+    const float a  = ptq1_g_scale_ldg(x[ib].s) * ptq1_g_gain_sel(gi);
+    v.x = ptq1_g_trit(&x[ib], iqs + 0) * a;
+    v.y = ptq1_g_trit(&x[ib], iqs + 1) * a;
+}
+
 static __device__ __forceinline__ void dequantize_pq2_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
     const block_pq2_0 * x = (const block_pq2_0 *) vx;
 

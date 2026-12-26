@@ -368,6 +368,123 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_ptq1_0_q8_1_mma(
         }
     }
 }
+
+// Split-16 MMA so each 16-weight chunk multiplies by its exact fp32 gain; tile_A.x[0..1] holds k=0..15 and x[2..3] holds k=16..31.
+template <ggml_type type, int J, bool fallback, mmq_q8_1_ds_layout ds_layout>
+static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_ptq1_g_q8_1_mma(
+    const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
+    typedef tile<16, 8, int> tile_A;
+    typedef tile< 8, 8, int> tile_B;
+    typedef tile<16, 8, int> tile_C;
+
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8);
+    constexpr int ntx           = rows_per_warp/tile_C::I;
+    static_assert(MMQ_TILE_NE_K / QI8_0 == 4, "one PTQ1_G block (128 weights) per call");
+    static_assert(ds_layout == MMQ_Q8_1_DS_LAYOUT_D4, "PTQ1_G uses the D4 activation layout");
+
+    y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
+
+    const int      * x_qs = (const int      *) x;
+    const uint32_t * x_df = (const uint32_t *) (x_qs + 2*MMQ_TILE_NE_K);
+    const int      * y_qs = (const int      *) y + 4;
+    const float    * y_df = (const float    *) y;
+
+    tile_A   A[ntx][MMQ_TILE_NE_K/QI8_0];
+    uint32_t meta[ntx][tile_C::ne/2];
+    float    dA[ntx][tile_C::ne/2];
+
+    const int i0 = (threadIdx.y/ntx)*rows_per_warp;
+
+#pragma unroll
+    for (int n = 0; n < ntx; ++n) {
+#pragma unroll
+        for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += QI8_0) {
+            load_ldmatrix(A[n][k01/QI8_0], x_qs + (i0 + n*tile_A::I)*sram_stride + k00 + k01, sram_stride);
+        }
+#pragma unroll
+        for (int l = 0; l < tile_C::ne/2; ++l) {
+            const int i = i0 + n*tile_A::I + tile_C::get_i(2*l);
+            meta[n][l]  = x_df[i*sram_stride + k00/QI8_0];
+            dA[n][l]    = ptq1_g_scale_ldg((meta[n][l] >> 16) & 0xFFu);
+        }
+    }
+
+#pragma unroll
+    for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
+        float acc[ntx][tile_C::ne];
+#pragma unroll
+        for (int n = 0; n < ntx; ++n) {
+#pragma unroll
+            for (int l = 0; l < tile_C::ne; ++l) {
+                acc[n][l] = 0.0f;
+            }
+        }
+
+#pragma unroll
+        for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += QI8_0) {
+            const int k = k01 / QI8_0;
+            tile_B B;
+            float dB[tile_C::ne/2];
+
+            load_generic(B, y_qs + j0*MMQ_TILE_Y_K + k01, MMQ_TILE_Y_K);
+
+#pragma unroll
+            for (int l = 0; l < tile_C::ne/2; ++l) {
+                const int j = j0 + tile_C::get_j(l);
+                dB[l] = y_df[j*MMQ_TILE_Y_K + k01/QI8_1];
+            }
+
+#pragma unroll
+            for (int n = 0; n < ntx; ++n) {
+                tile_C C_lo;
+                tile_C C_hi;
+#pragma unroll
+                for (int l = 0; l < tile_C::ne; ++l) {
+                    C_lo.x[l] = 0;
+                    C_hi.x[l] = 0;
+                }
+#if defined(TURING_MMA_AVAILABLE) && __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
+                asm("mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 {%0, %1, %2, %3}, {%4, %5}, {%6}, {%0, %1, %2, %3};"
+                    : "+r"(C_lo.x[0]), "+r"(C_lo.x[1]), "+r"(C_lo.x[2]), "+r"(C_lo.x[3])
+                    : "r"(A[n][k].x[0]), "r"(A[n][k].x[1]), "r"(B.x[0]));
+                asm("mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 {%0, %1, %2, %3}, {%4, %5}, {%6}, {%0, %1, %2, %3};"
+                    : "+r"(C_hi.x[0]), "+r"(C_hi.x[1]), "+r"(C_hi.x[2]), "+r"(C_hi.x[3])
+                    : "r"(A[n][k].x[2]), "r"(A[n][k].x[3]), "r"(B.x[1]));
+#else
+                tile_A A_lo;
+                A_lo.x[0] = A[n][k].x[0];
+                A_lo.x[1] = A[n][k].x[1];
+                A_lo.x[2] = 0;
+                A_lo.x[3] = 0;
+                tile_A A_hi;
+                A_hi.x[0] = 0;
+                A_hi.x[1] = 0;
+                A_hi.x[2] = A[n][k].x[2];
+                A_hi.x[3] = A[n][k].x[3];
+                mma(C_lo, A_lo, B);
+                mma(C_hi, A_hi, B);
+#endif
+
+#pragma unroll
+                for (int l = 0; l < tile_C::ne; ++l) {
+                    const uint32_t m = meta[n][l/2];
+                    const float g_lo = ptq1_g_gain_sel((m >> (4*k))     & 3u);
+                    const float g_hi = ptq1_g_gain_sel((m >> (4*k + 2)) & 3u);
+                    acc[n][l] += ((float) C_lo.x[l] * g_lo + (float) C_hi.x[l] * g_hi) * dB[l%2];
+                }
+            }
+        }
+
+#pragma unroll
+        for (int n = 0; n < ntx; ++n) {
+#pragma unroll
+            for (int l = 0; l < tile_C::ne; ++l) {
+                sum[(j0/tile_C::J + n)*tile_C::ne + l] += acc[n][l]*dA[n][l/2];
+            }
+        }
+    }
+}
 #endif // !defined(GGML_USE_HIP)
 
 template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_1_q8_1_dp4a(
