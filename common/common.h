@@ -617,6 +617,13 @@ struct common_params {
     // path to a K-cache mean-centering bias file (GGUF), or empty to disable.
     // only takes effect when cache_type_k == GGML_TYPE_Q4_0; see docs/kv-mean-center.md
     std::string kv_mean_center_path = "";
+    // outlier-aware (robust) range for the PQ2_0M KV cache quantization (percentiles):
+    // the block range [vmin, vmax] is replaced by the [lo, hi] percentile of the row,
+    // so extreme values don't dominate the scale. -1 = unset (falls back to the
+    // LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI env vars, then to the defaults 0.02/0.98).
+    // only takes effect when cache_type_k/v == GGML_TYPE_PQ2_0M
+    float kv_pq2_0m_lo = -1.0f;
+    float kv_pq2_0m_hi = -1.0f;
     size_t moe_cache_size = 0; // GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers
 
     // tiered KV cache: cells past this many live in pinned host memory (0 = all in device memory)

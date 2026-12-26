@@ -346,6 +346,8 @@ struct cmd_params {
     std::vector<int>                 n_ubatch;
     std::vector<ggml_type>           type_k;
     std::vector<ggml_type>           type_v;
+    std::vector<float>             kv_pq2_0m_lo;
+    std::vector<float>             kv_pq2_0m_hi;
     std::vector<int>                 n_threads;
     std::vector<std::string>         cpu_mask;
     std::vector<bool>                cpu_strict;
@@ -392,6 +394,8 @@ static const cmd_params cmd_params_defaults = {
     /* n_ubatch             */ { 512 },
     /* type_k               */ { GGML_TYPE_F16 },
     /* type_v               */ { GGML_TYPE_F16 },
+    /* kv_pq2_0m_lo         */ { -1.0f },
+    /* kv_pq2_0m_hi         */ { -1.0f },
     /* n_threads            */ { common_cpu_get_num_math() },
     /* cpu_mask             */ { "0x0" },
     /* cpu_strict           */ { false },
@@ -466,6 +470,8 @@ static void print_usage(int /* argc */, char ** argv) {
     printf("  -ub, --ubatch-size <n>                            (default: %s)\n", join(cmd_params_defaults.n_ubatch, ",").c_str());
     printf("  -ctk, --cache-type-k <t>                          (default: %s)\n", join(transform_to_str(cmd_params_defaults.type_k, ggml_type_name), ",").c_str());
     printf("  -ctv, --cache-type-v <t>                          (default: %s)\n", join(transform_to_str(cmd_params_defaults.type_v, ggml_type_name), ",").c_str());
+    printf("  --kv-pq2-lo <f>                                   (default: %s)\n", join(transform_to_str(cmd_params_defaults.kv_pq2_0m_lo, [](float f) { char buf[32]; snprintf(buf, sizeof(buf), "%.2f", f); return std::string(buf); }), ",").c_str());
+    printf("  --kv-pq2-hi <f>                                   (default: %s)\n", join(transform_to_str(cmd_params_defaults.kv_pq2_0m_hi, [](float f) { char buf[32]; snprintf(buf, sizeof(buf), "%.2f", f); return std::string(buf); }), ",").c_str());
     printf("  -t, --threads <n>                                 (default: %s)\n", join(cmd_params_defaults.n_threads, ",").c_str());
     printf("  -C, --cpu-mask <hex,hex>                          (default: %s)\n", join(cmd_params_defaults.cpu_mask, ",").c_str());
     printf("  --cpu-strict <0|1>                                (default: %s)\n", join(cmd_params_defaults.cpu_strict, ",").c_str());
@@ -675,6 +681,24 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                     break;
                 }
                 params.type_v.insert(params.type_v.end(), types.begin(), types.end());
+            } else if (arg == "--kv-pq2-lo") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                auto p = string_split<std::string>(argv[i], split_delim);
+                for (const auto & t : p) {
+                    params.kv_pq2_0m_lo.push_back(std::stof(t));
+                }
+            } else if (arg == "--kv-pq2-hi") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                auto p = string_split<std::string>(argv[i], split_delim);
+                for (const auto & t : p) {
+                    params.kv_pq2_0m_hi.push_back(std::stof(t));
+                }
             } else if (arg == "-dev" || arg == "--device") {
                 if (++i >= argc) {
                     invalid_param = true;
@@ -1144,6 +1168,12 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
     if (params.type_v.empty()) {
         params.type_v = cmd_params_defaults.type_v;
     }
+    if (params.kv_pq2_0m_lo.empty()) {
+        params.kv_pq2_0m_lo = cmd_params_defaults.kv_pq2_0m_lo;
+    }
+    if (params.kv_pq2_0m_hi.empty()) {
+        params.kv_pq2_0m_hi = cmd_params_defaults.kv_pq2_0m_hi;
+    }
     if (params.n_gpu_layers.empty()) {
         params.n_gpu_layers = cmd_params_defaults.n_gpu_layers;
     }
@@ -1220,6 +1250,8 @@ struct cmd_params_instance {
     int                n_ubatch;
     ggml_type          type_k;
     ggml_type          type_v;
+    float                kv_pq2_0m_lo;
+    float                kv_pq2_0m_hi;
     int                n_threads;
     std::string        cpu_mask;
     bool               cpu_strict;
@@ -1313,6 +1345,8 @@ struct cmd_params_instance {
         cparams.n_ubatch        = n_ubatch;
         cparams.type_k          = type_k;
         cparams.type_v          = type_v;
+        cparams.kv_pq2_0m_lo    = kv_pq2_0m_lo;
+        cparams.kv_pq2_0m_hi    = kv_pq2_0m_hi;
         cparams.offload_kqv     = !no_kv_offload;
         cparams.flash_attn_type = flash_attn;
         cparams.embeddings      = embeddings;
@@ -1348,6 +1382,8 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
     for (const auto & nub : params.n_ubatch)
     for (const auto & tk : params.type_k)
     for (const auto & tv : params.type_v)
+    for (const auto & lo : params.kv_pq2_0m_lo)
+    for (const auto & hi : params.kv_pq2_0m_hi)
     for (const auto & nkvo : params.no_kv_offload)
     for (const auto & fa : params.flash_attn)
     for (const auto & nt : params.n_threads)
@@ -1368,6 +1404,8 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .n_ubatch              = */ nub,
                 /* .type_k                = */ tk,
                 /* .type_v                = */ tv,
+                /* .kv_pq2_0m_lo          = */ lo,
+                /* .kv_pq2_0m_hi          = */ hi,
                 /* .n_threads             = */ nt,
                 /* .cpu_mask              = */ cm,
                 /* .cpu_strict            = */ cs,
@@ -1406,6 +1444,8 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .n_ubatch              = */ nub,
                 /* .type_k                = */ tk,
                 /* .type_v                = */ tv,
+                /* .kv_pq2_0m_lo          = */ lo,
+                /* .kv_pq2_0m_hi          = */ hi,
                 /* .n_threads             = */ nt,
                 /* .cpu_mask              = */ cm,
                 /* .cpu_strict            = */ cs,
@@ -1444,6 +1484,8 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .n_ubatch              = */ nub,
                 /* .type_k                = */ tk,
                 /* .type_v                = */ tv,
+                /* .kv_pq2_0m_lo          = */ lo,
+                /* .kv_pq2_0m_hi          = */ hi,
                 /* .n_threads             = */ nt,
                 /* .cpu_mask              = */ cm,
                 /* .cpu_strict            = */ cs,

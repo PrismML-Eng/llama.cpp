@@ -19,6 +19,9 @@ GGML_API void quantize_row_pq1_0_ref(const float * GGML_RESTRICT x, block_pq1_0 
 GGML_API void quantize_row_q2_0_ref(const float * GGML_RESTRICT x, block_q2_0 * GGML_RESTRICT y, int64_t k);
 GGML_API void quantize_row_pq2_0_ref(const float * GGML_RESTRICT x, block_pq2_0 * GGML_RESTRICT y, int64_t k);
 GGML_API void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_RESTRICT y, int64_t k);
+// quantize_row_pq2_0m_ref with an explicit outlier-aware range [p_lo, p_hi] (percentiles),
+// instead of reading the LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI env vars (see quantize_row_pq2_0m_ref).
+GGML_API void quantize_row_pq2_0m_ref_range(const float * GGML_RESTRICT x, block_pq2_0m * GGML_RESTRICT y, int64_t k, float lo_frac, float hi_frac);
 GGML_API void quantize_row_ptq1_0_ref(const float * GGML_RESTRICT x, block_ptq1_0 * GGML_RESTRICT y, int64_t k);
 GGML_API void quantize_row_q4_0_ref(const float * GGML_RESTRICT x, block_q4_0 * GGML_RESTRICT y, int64_t k);
 GGML_API void quantize_row_q4_1_ref(const float * GGML_RESTRICT x, block_q4_1 * GGML_RESTRICT y, int64_t k);

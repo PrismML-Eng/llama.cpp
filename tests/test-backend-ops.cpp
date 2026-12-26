@@ -2728,6 +2728,8 @@ struct test_set_rows : public test_case {
     const std::array<int, 2> nr23; // broadcast only dims 2 and 3
     const int r; // rows to set
     const bool v; // view (non-contiguous src1)
+    const float lo_frac; // outlier-aware p_lo for PQ2_0M dst (0.0 = unset -> p2/p98 default)
+    const float hi_frac; // outlier-aware p_hi for PQ2_0M dst (0.0 = unset -> p2/p98 default)
 
     std::string vars() override {
         return VARS_TO_STR7(type_src, type_dst, type_idx, ne, nr23, r, v);
@@ -2738,8 +2740,10 @@ struct test_set_rows : public test_case {
             ggml_type type_idx,
             std::array<int64_t, 4> ne,
             std::array<int, 2> nr23,
-            int r, bool v = false)
-        : type_src(type_src), type_dst(type_dst), type_idx(type_idx), ne(ne), nr23(nr23), r(r), v(v) {}
+            int r, bool v = false,
+            float lo_frac = 0.0f, float hi_frac = 0.0f)
+        : type_src(type_src), type_dst(type_dst), type_idx(type_idx), ne(ne), nr23(nr23), r(r), v(v),
+          lo_frac(lo_frac), hi_frac(hi_frac) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * dst = ggml_new_tensor_4d(ctx, type_dst, ne[0], ne[1], ne[2]*nr23[0], ne[3]*nr23[1]);
@@ -2759,6 +2763,13 @@ struct test_set_rows : public test_case {
 
         ggml_tensor * out = ggml_set_rows(ctx, dst, src, row_idxs);
         ggml_set_name(out, "out");
+
+        // PQ2_0M dst: pass the outlier-aware quantization range via op params,
+        // mirroring llama_kv_cache::set_pq2_0m_range (0.0/0.0 -> p2/p98 default)
+        if (type_dst == GGML_TYPE_PQ2_0M && (lo_frac != 0.0f || hi_frac != 0.0f)) {
+            ((float *) out->op_params)[0] = lo_frac;
+            ((float *) out->op_params)[1] = hi_frac;
+        }
 
         return out;
     }
@@ -11554,6 +11565,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             }
         }
     }
+    // PQ2_0M dst with an explicit outlier-aware range passed via op params
+    // (mirrors llama_kv_cache::set_pq2_0m_range); 0.0/0.0 would use the p2/p98 default
+    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_PQ2_0M, GGML_TYPE_I64, { 256, 5, 1, 3 }, { 1, 1 }, 1, false, 0.05f, 0.95f));
+    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_PQ2_0M, GGML_TYPE_I64, { 768, 3, 1, 1 }, { 2, 3 }, 2, false, 0.05f, 0.95f));
+    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F16, GGML_TYPE_PQ2_0M, GGML_TYPE_I64, { 256, 5, 1, 3 }, { 1, 1 }, 1, false, 0.05f, 0.95f));
+    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F16, GGML_TYPE_PQ2_0M, GGML_TYPE_I64, { 768, 3, 1, 1 }, { 2, 3 }, 2, false, 0.05f, 0.95f));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F16, GGML_TYPE_F16, GGML_TYPE_I64, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F16, GGML_TYPE_F16, GGML_TYPE_I32, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F16, GGML_TYPE_F16, GGML_TYPE_I64, { 1, 8, 1, 3 }, { 1, 1 }, 2, true));

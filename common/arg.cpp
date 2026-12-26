@@ -2513,6 +2513,22 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_KV_VRAM_CELLS"));
     add_opt(common_arg(
+        {"--kv-pq2-lo"}, "N",
+        "PQ2_0M KV cache quantization range low percentile (default: 0.02, or LLAMA_PQ2_0M_LO)\n"
+        "requires --cache-type-k/v pq2_0m",
+        [](common_params & params, const std::string & value) {
+            params.kv_pq2_0m_lo = std::stof(value);
+        }
+    ));
+    add_opt(common_arg(
+        {"--kv-pq2-hi"}, "N",
+        "PQ2_0M KV cache quantization range high percentile (default: 0.98, or LLAMA_PQ2_0M_HI)\n"
+        "requires --cache-type-k/v pq2_0m",
+        [](common_params & params, const std::string & value) {
+            params.kv_pq2_0m_hi = std::stof(value);
+        }
+    ));
+    add_opt(common_arg(
         {"--hellaswag"},
         "compute HellaSwag score over random tasks from datafile supplied with -f",
         [](common_params & params) {

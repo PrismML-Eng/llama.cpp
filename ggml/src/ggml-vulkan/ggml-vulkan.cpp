@@ -10960,6 +10960,18 @@ void ggml_vk_cpy(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_t
     }
 
     vk_op_unary_push_constants p = vk_op_unary_push_constants_init(src0, dst, ne);
+
+    // PQ2_0M KV-cache quantization uses an outlier-aware (robust) block range on the
+    // CPU (quantize_row_pq2_0m_ref). Keep the Vulkan device-side quantize in sync by
+    // passing the same [p_lo, p_hi] percentiles to the shader via the (otherwise unused)
+    // param1/param2 push-constant slots. The range is set via op params by the KV cache
+    // (llama_kv_cache::set_pq2_0m_range); defaults to p2/p98 if unset.
+    if (dst->type == GGML_TYPE_PQ2_0M) {
+        const float * op_params = (const float *) dst->op_params;
+        p.param1 = (op_params[0] == 0.0f && op_params[1] == 0.0f) ? 0.02f : op_params[0];
+        p.param2 = (op_params[0] == 0.0f && op_params[1] == 0.0f) ? 0.98f : op_params[1];
+    }
+
     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_CPY, std::move(p));
 }
 
@@ -10975,14 +10987,27 @@ void ggml_vk_set_rows(ggml_backend_vk_context * ctx, vk_context& subctx, const g
         return;
     }
 
-    ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_SET_ROWS, {
+    vk_op_binary_push_constants pc = {
         (uint32_t)ggml_nelements(src0),
         (uint32_t)src0->ne[0], (uint32_t)src0->ne[1], (uint32_t)src0->ne[2],(uint32_t)src0->ne[3], (uint32_t)src0->nb[0] / src0_type_size, (uint32_t)src0->nb[1] / src0_type_size, (uint32_t)src0->nb[2] / src0_type_size, (uint32_t)src0->nb[3] / src0_type_size,
         (uint32_t)src1->ne[0], (uint32_t)src1->ne[1], (uint32_t)src1->ne[2],(uint32_t)src1->ne[3], (uint32_t)src1->nb[0] / src1_type_size, (uint32_t)src1->nb[1] / src1_type_size, (uint32_t)src1->nb[2] / src1_type_size, (uint32_t)src1->nb[3] / src1_type_size,
         (uint32_t) dst->ne[0], (uint32_t) dst->ne[1], (uint32_t) dst->ne[2],(uint32_t) dst->ne[3], (uint32_t) dst->nb[0] /  dst_type_size, (uint32_t) dst->nb[1] /  dst_type_size, (uint32_t) dst->nb[2] /  dst_type_size, (uint32_t) dst->nb[3] /  dst_type_size,
         0,
         0.0f, 0.0f, 0,
-    });
+    };
+
+    // PQ2_0M KV-cache quantization uses an outlier-aware (robust) block range on the
+    // CPU (quantize_row_pq2_0m_ref). Keep the Vulkan device-side quantize in sync by
+    // passing the same [p_lo, p_hi] percentiles to the shader via the (otherwise unused)
+    // param1/param2 push-constant slots. The range is set via op params by the KV cache
+    // (llama_kv_cache::set_pq2_0m_range); defaults to p2/p98 if unset.
+    if (dst->type == GGML_TYPE_PQ2_0M) {
+        const float * op_params = (const float *) dst->op_params;
+        pc.param1 = (op_params[0] == 0.0f && op_params[1] == 0.0f) ? 0.02f : op_params[0];
+        pc.param2 = (op_params[0] == 0.0f && op_params[1] == 0.0f) ? 0.98f : op_params[1];
+    }
+
+    ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_SET_ROWS, std::move(pc));
 }
 
 void ggml_vk_silu_back(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {

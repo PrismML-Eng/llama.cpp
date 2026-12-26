@@ -2,6 +2,7 @@
 
 #include "ggml-cpu.h"
 #include "ggml-impl.h"
+#include "ggml-quants.h"
 #include "binary-ops.h"
 #include "simd-gemm.h"
 #include "ggml.h"
@@ -5637,12 +5638,81 @@ static void ggml_compute_forward_set_rows_impl(
     }
 }
 
+// PQ2_0M destination: quantize with the outlier-aware range stored in op params
+// (set by the KV cache, see llama_kv_cache::set_pq2_0m_range; defaults to p2/p98 if unset)
+static void ggml_compute_forward_set_rows_pq2_0m(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+
+    const ggml_tensor * src0 = dst->src[0];
+    const ggml_tensor * src1 = dst->src[1];
+
+    GGML_TENSOR_BINARY_OP_LOCALS
+
+    const int64_t nc = ne00;
+    const int64_t nr = ne01;
+
+    assert(src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16);
+    assert(ne02 % ne11 == 0);
+    assert(ne03 % ne12 == 0);
+
+    const float lo = ((const float *) dst->op_params)[0];
+    const float hi = ((const float *) dst->op_params)[1];
+    const float lo_d = (lo == 0.0f && hi == 0.0f) ? 0.02f : lo;
+    const float hi_d = (lo == 0.0f && hi == 0.0f) ? 0.98f : hi;
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    // rows per thread
+    const int64_t dr = (nr + nth - 1) / nth;
+
+    // row range for this thread
+    const int64_t ir0 = dr * ith;
+    const int64_t ir1 = std::min(ir0 + dr, nr);
+
+    float * wdata = nullptr;
+    if (src0->type == GGML_TYPE_F16) {
+        wdata = (float *) params->wdata + (nc + CACHE_LINE_SIZE_F32) * ith;
+    }
+
+    for (int64_t i03 = 0; i03 < ne03; ++i03) {
+        for (int64_t i02 = 0; i02 < ne02; ++i02) {
+            for (int64_t i = ir0; i < ir1; ++i) {
+                const int64_t i12 = i03 % ne12;
+                const int64_t i11 = i02 % ne11;
+                const int64_t i10 = i;
+
+                const char * p = (char *) src1->data + i10 * nb10 + i11 * nb11 + i12 * nb12;
+                const int64_t i1 = src1->type == GGML_TYPE_I32 ? *(const int32_t *) p : *(const int64_t *) p;
+
+                GGML_ASSERT(i1 >= 0 && i1 < ne1);
+
+                const char * src = (char *) src0->data + i * nb01 + i02 * nb02 + i03 * nb03;
+                char * dst_data = (char *) dst->data + i1 * nb1 + i02 * nb2 + i03 * nb3;
+
+                if (src0->type == GGML_TYPE_F32) {
+                    quantize_row_pq2_0m_ref_range((const float *) src, (block_pq2_0m *) dst_data, nc, lo_d, hi_d);
+                } else {
+                    ggml_fp16_to_fp32_row((const ggml_fp16_t *) src, wdata, nc);
+                    quantize_row_pq2_0m_ref_range(wdata, (block_pq2_0m *) dst_data, nc, lo_d, hi_d);
+                }
+            }
+        }
+    }
+}
+
 void ggml_compute_forward_set_rows(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
 
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
+
+    if (dst->type == GGML_TYPE_PQ2_0M) {
+        ggml_compute_forward_set_rows_pq2_0m(params, dst);
+        return;
+    }
 
     switch (src0->type) {
         case GGML_TYPE_F32:

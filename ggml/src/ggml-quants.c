@@ -150,26 +150,124 @@ void quantize_row_pq2_0_ref(const float * GGML_RESTRICT x, block_pq2_0 * GGML_RE
 // keep PQ2_0. Dequant: y = m + q * d (levels {min, min+d, min+2d, min+3d=max}).
 // The +16 B over PQ2_0 (one extra fp16 for m) is the price of covering [min, max]
 // with 4 levels.
-void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_RESTRICT y, int64_t k) {
+// PQ2_0M quantize with an outlier-aware (robust) range: instead of the full block
+// range [min, max], use the percentile range [p_lo, p_hi] (default 2/98, tunable
+// via LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) so extreme values don't dominate the scale
+// d. Values outside [p_lo, p_hi] are clipped to the block boundaries. This shrinks
+// the quantization step for the bulk of the block at the cost of clipping outliers.
+// Dequant is unchanged: y = m + q * d (levels {p_lo, p_lo+d, p_lo+2d, p_hi}).
+//
+// Only the (lo_idx + 1) smallest and (qk - hi_idx) largest values are needed as
+// order statistics, so instead of sorting the whole block (O(N log N) qsort into a
+// 128-float array), stream the block once and track the top-K smallest and largest
+// values in small fixed buffers: O(N) single pass, no VLA (MSVC-compatible).
+// K = 8 covers percentiles up to p6.25/p93.75; percentiles beyond that are clamped
+// to the buffer boundary (nobody wants to clip more than 6.25% of a 2-bit block),
+// matching the Vulkan kernel. The common p2/p98 case (lo_k = hi_k = 3) uses a
+// register-only 3-element fast path with zero dynamic array indexing.
+// core: outlier-aware range quantization with an explicit percentile range [lo_frac, hi_frac].
+// used by the CPU set_rows path (the range is passed via op params, see llama_kv_cache) and
+// by quantize_row_pq2_0m_ref().
+void quantize_row_pq2_0m_ref_range(const float * GGML_RESTRICT x, block_pq2_0m * GGML_RESTRICT y, int64_t k, float lo_frac, float hi_frac) {
     static const int qk = QK_PQ2_0;
 
     assert(k % qk == 0);
 
     const int nb = k / qk;
 
+    int lo_idx = (int)ceil(lo_frac * (float)qk) - 1;
+    int hi_idx = (int)ceil(hi_frac * (float)qk) - 1;
+    if (lo_idx < 0) lo_idx = 0;
+    if (hi_idx >= qk) hi_idx = qk - 1;
+
+    const int K = 8; // buffer size: covers percentiles up to p6.25 / p93.75
+    // Clamp the order-statistic counts to K so the streaming buffers are always
+    // large enough; percentiles beyond p6.25/p93.75 are clamped to the boundary
+    // (nobody wants to clip more than 6.25% of a 2-bit block).
+    const int lo_k = lo_idx + 1 < K ? lo_idx + 1 : K;
+    const int hi_k = qk - hi_idx < K ? qk - hi_idx : K;
+
     for (int i = 0; i < nb; i++) {
-        float min = FLT_MAX;
-        float max = -FLT_MAX;
-        for (int j = 0; j < qk; j++) {
-            const float v = x[i*qk + j];
-            if (v < min) min = v;
-            if (v > max) max = v;
+        float vmin, vmax;
+        if (lo_idx == 0 && hi_idx == qk - 1) {
+            // degenerate (p_lo == 0, p_hi == 1): full range -> single min/max pass
+            vmin = INFINITY;
+            vmax = -INFINITY;
+            for (int j = 0; j < qk; j++) {
+                const float v = x[i*qk + j];
+                if (v < vmin) vmin = v;
+                if (v > vmax) vmax = v;
+            }
+        } else if (lo_k <= 3 && hi_k <= 3) {
+            // register-only 3-element fast path (default p2/p98 -> lo_k = hi_k = 3):
+            // track the 3 smallest (ascending) and 3 largest (descending) in scalar
+            // variables -- no dynamic array indexing.
+            float lo0 = INFINITY, lo1 = INFINITY, lo2 = INFINITY;
+            float hi0 = -INFINITY, hi1 = -INFINITY, hi2 = -INFINITY;
+            for (int j = 0; j < qk; j++) {
+                const float v = x[i*qk + j];
+                // track 3 smallest: lo0 <= lo1 <= lo2
+                if (v < lo2) {
+                    if (v < lo1) {
+                        if (v < lo0) { lo2 = lo1; lo1 = lo0; lo0 = v; }
+                        else         { lo2 = lo1; lo1 = v; }
+                    } else {
+                        lo2 = v;
+                    }
+                }
+                // track 3 largest: hi0 >= hi1 >= hi2
+                if (v > hi2) {
+                    if (v > hi1) {
+                        if (v > hi0) { hi2 = hi1; hi1 = hi0; hi0 = v; }
+                        else         { hi2 = hi1; hi1 = v; }
+                    } else {
+                        hi2 = v;
+                    }
+                }
+            }
+            vmin = (lo_k == 1) ? lo0 : (lo_k == 2) ? lo1 : lo2;
+            vmax = (hi_k == 1) ? hi0 : (hi_k == 2) ? hi1 : hi2;
+        } else {
+            // streaming top-K: lo_buf holds the K smallest (ascending),
+            // hi_buf holds the K largest (descending)
+            float lo_buf[K];
+            float hi_buf[K];
+            for (int j = 0; j < K; ++j) {
+                lo_buf[j] = INFINITY;
+                hi_buf[j] = -INFINITY;
+            }
+            for (int j = 0; j < qk; j++) {
+                const float v = x[i*qk + j];
+                // lo_buf (ascending): insert v if it is among the K smallest,
+                // dropping the largest (lo_buf[K-1])
+                if (v < lo_buf[K - 1]) {
+                    int pos = K - 1;
+                    while (pos > 0 && lo_buf[pos - 1] > v) {
+                        lo_buf[pos] = lo_buf[pos - 1];
+                        --pos;
+                    }
+                    lo_buf[pos] = v;
+                }
+                // hi_buf (descending): insert v if it is among the K largest,
+                // dropping the smallest (hi_buf[K-1])
+                if (v > hi_buf[K - 1]) {
+                    int pos = K - 1;
+                    while (pos > 0 && hi_buf[pos - 1] < v) {
+                        hi_buf[pos] = hi_buf[pos - 1];
+                        --pos;
+                    }
+                    hi_buf[pos] = v;
+                }
+            }
+            vmin = lo_buf[lo_k - 1];
+            vmax = hi_buf[hi_k - 1];
         }
-        const float d = (max - min) / 3.0f;
+
+        const float d = (vmax - vmin) / 3.0f;
         const float id = d > 0.0f ? 1.0f / d : 0.0f;
 
         y[i].d = GGML_FP32_TO_FP16(d);
-        y[i].m = GGML_FP32_TO_FP16(min);
+        y[i].m = GGML_FP32_TO_FP16(vmin);
 
         for (int j = 0; j < qk / 4; ++j) {
             y[i].qs[j] = 0;
@@ -177,7 +275,7 @@ void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_
 
         for (int j = 0; j < qk; ++j) {
             const float w = x[i*qk + j];
-            int q = (int)roundf((w - min) * id);
+            int q = (int)roundf((w - vmin) * id);
             if (q < 0) q = 0;
             if (q > 3) q = 3;
             const int byte_index = j / 4;
@@ -185,6 +283,24 @@ void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_
             y[i].qs[byte_index] |= ((uint8_t)q << bit_offset);
         }
     }
+}
+
+// legacy wrapper for the model-quantization path (ggml_quantize): reads the
+// LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI env vars once per process and delegates to
+// quantize_row_pq2_0m_ref_range(). the KV-cache path (set_rows) passes the range
+// via op params instead, see llama_kv_cache::set_pq2_0m_range().
+void quantize_row_pq2_0m_ref(const float * GGML_RESTRICT x, block_pq2_0m * GGML_RESTRICT y, int64_t k) {
+    static float lo_frac = 0.0f;
+    static float hi_frac = 0.0f;
+    static int inited = 0;
+    if (!inited) {
+        const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
+        const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
+        lo_frac = lo_env ? (float)atof(lo_env) : 0.02f;
+        hi_frac = hi_env ? (float)atof(hi_env) : 0.98f;
+        inited = 1;
+    }
+    quantize_row_pq2_0m_ref_range(x, y, k, lo_frac, hi_frac);
 }
 
 // reference implementation for deterministic creation of model files
