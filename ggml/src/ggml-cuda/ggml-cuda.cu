@@ -7426,7 +7426,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 }
 
                 // Fuse trailing 1D row out_scale multiply directly into the PTQ1_G PT mat-vec epilogue
-                if (node->op == GGML_OP_MUL_MAT && !is_concurrent_event_active &&
+                if (!ggml_cuda_fusion_disabled() &&
+                        node->op == GGML_OP_MUL_MAT && !is_concurrent_event_active &&
                         node->src[0] && node->src[0]->type == GGML_TYPE_PTQ1_G &&
                         node->src[1] && node->src[1]->type == GGML_TYPE_F32 &&
                         node->type == GGML_TYPE_F32 &&
