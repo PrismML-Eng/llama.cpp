@@ -629,6 +629,7 @@ static constexpr __device__ ggml_cuda_mmq_util_funcs ggml_cuda_mmq_get_util_func
                                                 ggml_cuda_mmq_vec_dot_q8_0_q8_1_dp4a<type, J, fallback>,
                                                 ggml_cuda_mmq_write_back_dp4a<type, J, fallback, prec_src1>);
             case GGML_TYPE_PTQ1_G:
+                // Unreachable at runtime: ggml_cuda_should_use_mmq requires turing_mma_available for PTQ1_G (x_df holds packed gain/scale bits, not a float).
                 return ggml_cuda_mmq_util_funcs(VDR_PTQ1_G_Q8_1_MMQ, ggml_cuda_mmq_load_tiles_ptq1_g<type, J, fallback>,
                                                 ggml_cuda_mmq_vec_dot_q8_0_q8_1_dp4a<type, J, fallback>,
                                                 ggml_cuda_mmq_write_back_dp4a<type, J, fallback, prec_src1>);

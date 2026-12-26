@@ -332,8 +332,6 @@ void ggml_vec_dot_pq2_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, 
     *s = sumf;
 }
 
-// PTQ1_0 x Q8_0. The trits are stored base-3 interleaved rather than in element
-// order, so decode a block into element order first using the same traversal as
 void ggml_vec_dot_ptq1_g_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK_PTQ1_G;
     const int nb = n / qk;
@@ -402,6 +400,8 @@ void ggml_vec_dot_ptq1_g_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs,
     *s = sumf;
 }
 
+// PTQ1_0 x Q8_0. The trits are stored base-3 interleaved rather than in element
+// order, so decode a block into element order first using the same traversal as
 // dequantize_row_ptq1_0 -- that keeps the two provably in step. Four Q8_0 blocks
 // cover one 128-wide PTQ1_0 block.
 void ggml_vec_dot_ptq1_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {

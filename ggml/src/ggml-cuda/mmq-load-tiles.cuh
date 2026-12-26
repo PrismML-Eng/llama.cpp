@@ -568,6 +568,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_ptq1_g(const cha
 #    if defined(TURING_MMA_AVAILABLE)
         ((uint32_t *) x_df)[i * sram_stride + ksx] = meta;
 #    else
+        // Unreachable at runtime (ggml_cuda_should_use_mmq requires tensor cores for PTQ1_G); kept for template instantiation only.
         ((uint32_t *) x_df)[i * (2 * MMQ_TILE_NE_K / QI8_0) + i / (QI8_0 / 2) + ksx] = meta;
 #    endif
     }

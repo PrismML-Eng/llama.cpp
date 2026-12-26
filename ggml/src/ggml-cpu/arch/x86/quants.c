@@ -640,8 +640,34 @@ static inline __m256i ptq1_0_dot(__m256i t, __m256i y) {
 }
 #endif
 
+#if defined(__AVX2__)
+// AVX2 helpers for PTQ1_G (also compiled on AVX512-VNNI targets so they do not fall back to scalar).
+static inline __m256i ptq1_g_mul_u8(__m256i x, __m256i c) {
+    const __m256i lo = _mm256_and_si256(_mm256_mullo_epi16(x, c), _mm256_set1_epi16(0x00FF));
+    const __m256i hi = _mm256_mullo_epi16(_mm256_and_si256(x, _mm256_set1_epi16((short) 0xFF00)), c);
+    return _mm256_or_si256(lo, hi);
+}
+
+static inline __m256i ptq1_g_trit(__m256i v) {
+    const __m256i vs = _mm256_xor_si256(v, _mm256_set1_epi8((char) 0x80));
+    const __m256i m1 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8((char) (85 ^ 0x80)));
+    const __m256i m2 = _mm256_cmpgt_epi8(vs, _mm256_set1_epi8((char) (170 ^ 0x80)));
+    return _mm256_sub_epi8(_mm256_setzero_si256(), _mm256_add_epi8(m1, m2));
+}
+
+static inline __m256i ptq1_g_dot(__m256i t, __m256i y) {
+#if defined(GGML_DPBUSD_256)
+    return _mm256_sub_epi32(GGML_DPBUSD_256(_mm256_setzero_si256(), t, y),
+                            GGML_DPBUSD_256(_mm256_setzero_si256(), _mm256_set1_epi8(1), y));
+#else
+    const __m256i s16 = _mm256_sub_epi16(_mm256_maddubs_epi16(t, y), _mm256_maddubs_epi16(_mm256_set1_epi8(1), y));
+    return _mm256_madd_epi16(s16, _mm256_set1_epi16(1));
+#endif
+}
+#endif
+
 void ggml_vec_dot_ptq1_g_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
-#if defined(__AVX2__) && !(defined(__AVX512BW__) && defined(__AVX512VNNI__))
+#if defined(__AVX2__)
     const int qk = QK_PTQ1_G;
     const int nb = n / qk;
 
@@ -666,8 +692,6 @@ void ggml_vec_dot_ptq1_g_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
                                          4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11);
     const __m256i sh3 = _mm256_setr_epi8(4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11,
                                          4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 12, 13, 12, 13, 12, 13);
-    const __m256i one8  = _mm256_set1_epi8(1);
-    const __m256i one16 = _mm256_set1_epi16(1);
 
     __m256 acc = _mm256_setzero_ps();
     for (int i = 0; i < nb; i++) {
@@ -675,17 +699,16 @@ void ggml_vec_dot_ptq1_g_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
         const __m128i a = _mm_loadu_si128((const __m128i *) xb);
         const __m128i b = _mm_loadu_si128((const __m128i *) (xb + 12));
         __m256i t[4];
-        t[0] = ptq1_0_trit(ptq1_0_mul_u8(_mm256_broadcastsi128_si256(a), c0));
-        t[1] = ptq1_0_trit(ptq1_0_mul_u8(_mm256_broadcastsi128_si256(a), c1));
-        t[2] = ptq1_0_trit(ptq1_0_mul_u8(_mm256_shuffle_epi8(_mm256_inserti128_si256(_mm256_castsi128_si256(a), b, 1), sh2), c2));
-        t[3] = ptq1_0_trit(ptq1_0_mul_u8(_mm256_shuffle_epi8(_mm256_broadcastsi128_si256(b), sh3), c3));
+        t[0] = ptq1_g_trit(ptq1_g_mul_u8(_mm256_broadcastsi128_si256(a), c0));
+        t[1] = ptq1_g_trit(ptq1_g_mul_u8(_mm256_broadcastsi128_si256(a), c1));
+        t[2] = ptq1_g_trit(ptq1_g_mul_u8(_mm256_shuffle_epi8(_mm256_inserti128_si256(_mm256_castsi128_si256(a), b, 1), sh2), c2));
+        t[3] = ptq1_g_trit(ptq1_g_mul_u8(_mm256_shuffle_epi8(_mm256_broadcastsi128_si256(b), sh3), c3));
 
         const block_q8_0 * GGML_RESTRICT yb = &y[4*i];
         const float d0 = scale_table[x[i].s];
         for (int k = 0; k < 4; k++) {
             const __m256i yq  = _mm256_loadu_si256((const __m256i *) yb[k].qs);
-            const __m256i s16 = _mm256_sub_epi16(_mm256_maddubs_epi16(t[k], yq), _mm256_maddubs_epi16(one8, yq));
-            const __m256i p   = _mm256_madd_epi16(s16, one16);
+            const __m256i p   = ptq1_g_dot(t[k], yq);
             const float g_lo  = gain_table[(x[i].g[k >> 1] >> (4 * (k & 1)))     & 3];
             const float g_hi  = gain_table[(x[i].g[k >> 1] >> (4 * (k & 1) + 2)) & 3];
             const __m256 gm   = _mm256_setr_ps(g_lo, g_lo, g_lo, g_lo, g_hi, g_hi, g_hi, g_hi);

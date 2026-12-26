@@ -9080,6 +9080,47 @@ struct test_mul_mat_add : public test_case {
     }
 };
 
+// GGML_OP_MUL_MAT followed by a 1D row-wise GGML_OP_MUL (used for PTQ1_G out_scale fusion).
+struct test_mul_mat_mul_scale : public test_case {
+    const ggml_type type_a;
+    const int64_t m;
+    const int64_t n;
+    const int64_t k;
+    const bool scale_first;
+
+    test_mul_mat_mul_scale(ggml_type type_a, int64_t m, int64_t n, int64_t k, bool scale_first = false)
+        : type_a(type_a), m(m), n(n), k(k), scale_first(scale_first) {
+        GGML_ASSERT(!scale_first || n == 1);
+    }
+
+    std::string vars() override {
+        return VARS_TO_STR5(type_a, m, n, k, scale_first);
+    }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "MUL_MAT_MUL_SCALE";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    double max_nmse_err() override {
+        return 5e-4;
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a     = ggml_new_tensor_2d(ctx, type_a,        k, m);
+        ggml_tensor * b     = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
+        ggml_tensor * scale = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, m);
+
+        ggml_tensor * mm  = ggml_mul_mat(ctx, a, b);
+        ggml_tensor * out = scale_first ? ggml_mul(ctx, scale, mm) : ggml_mul(ctx, mm, scale);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+};
+
 struct test_mul_mat_vec_fusion : public test_case {
     const ggml_type type;
     const ggml_glu_op glu_op;
@@ -12972,13 +13013,22 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
-    // PTQ1_G: PT mat-vec (1..4), PT/MMQ boundary (5..8), MMQ tensor core (16..128), get_rows
+    // PTQ1_G: PT mat-vec (1..4), PT/MMQ boundary (5..8), MMQ tensor core (16..128), fused out_scale, mul_mat_id, get_rows
     for (int n : {1, 2, 3, 4, 5, 8, 16, 64, 128}) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 64, n, 4096, {1, 1}, {1, 1}));
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 67, n, 6656, {1, 1}, {1, 1}));
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 128, n, 512, {1, 1}, {1, 1}));
     }
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 7, 3, 384, {2, 2}, {2, 1}));
+    for (int n : {1, 2, 4, 16}) {
+        test_cases.emplace_back(new test_mul_mat_mul_scale(GGML_TYPE_PTQ1_G, 64, n, 4096, false));
+        test_cases.emplace_back(new test_mul_mat_mul_scale(GGML_TYPE_PTQ1_G, 67, n, 512, false));
+    }
+    test_cases.emplace_back(new test_mul_mat_mul_scale(GGML_TYPE_PTQ1_G, 67, 1, 512, true));
+    for (int n : {1, 4, 16}) {
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 4, 2, false, 64, n, 512));
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 4, 2, true,  67, n, 512));
+    }
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_PTQ1_G, 256, 5, 4, 1, 1, false));
 
     // PTQ1_0 small batches, row tails and broadcast dimensions.
