@@ -588,7 +588,9 @@ template <int FMT, int SGM, int NSG_N, int LS, int U> struct gemv {
 // Large-M GEMM. A sub-group computes an MT_M x MT_N tile, a work-group is WG_M x WG_N sub-groups.
 // Per 128-group, B and SB are loaded once for all MT_M/8 row blocks and each 8 x 128 A block once
 // for all MT_N/16 column blocks. 2D block I/O zero-fills out-of-range reads and clips writes.
-template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
+// SB2D: the PQ2_0 scale surface (NP * 2 bytes) is wide enough for 2D block loads. The narrow case is its own
+// kernel: compiled into the same one, the plain-load path slowed the wide one by about 1.5%.
+template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N, bool SB2D> struct gemm {
     const int8_t *         Aq;
     const float *          SA;
     const uint32_t *       B;
@@ -617,7 +619,7 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
         const surf ssb(SB, NP * 2, K / GS, NP * 2);
         // 2D block I/O needs a surface at least 64 bytes wide, with a pitch of at least 64
         // (SPV_INTEL_2d_block_io); NP * 2 is 32 bytes when the weight has 16 columns or fewer
-        const bool sb2d = NP * 2 >= 64;
+        constexpr bool sb2d = SB2D;
         // lane l gets SA[s, m + l]; pad columns past M are junk
         const surf ssa(SA, ldsa(M) * 4, K / GS, ldsa(M) * 4);
 
@@ -633,7 +635,7 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
         // 2D payloads built once; each K step only moves y (B, SB, SA) or x (A)
         unsigned pb   = pl2d<b32_16x8>(sbs, n0, 0);
         unsigned psb2 = 0, psb1 = 0;
-        if (sb2d) {
+        if constexpr (sb2d) {
             psb2 = pl2d<b16_32x1>(ssb, n0, 0);
             psb1 = pl2d<b16_16x1>(ssb, n0, 0);
         }
@@ -719,7 +721,7 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
                     });
                 }
             };
-            if (sb2d) {
+            if constexpr (sb2d) {
                 run_steps([&](int s, ushort2 * sbr) {
                     pl2d_y(psb2, s);
                     pl2d_y(psb1, s);
@@ -733,12 +735,13 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> struct gemm {
                     });
                 });
             } else {
+                // lane l gets columns n0 + 16 * J + l and + 16, as the 2D load gives them
+                const int nl = n0 + (int) sgp.get_local_linear_id();
                 run_steps([&](int s, ushort2 * sbr) {
                     static_for<(NB + 1) / 2>([&](auto h) {
                         constexpr int J = 2 * decltype(h)::value;
-                        // lane l gets columns n0 + 16 * J + l and + 16, as the 2D load gives them;
                         // padded columns read 0, they only feed outputs the store drops
-                        const int c = n0 + 16 * J + (int) sgp.get_local_linear_id();
+                        const int c = nl + 16 * J;
                         sbr[h][0] = c      < N ? SB[(size_t) s * NP + c     ] : 0;
                         sbr[h][1] = c + 16 < N ? SB[(size_t) s * NP + c + 16] : 0;
                     });
@@ -861,8 +864,9 @@ template <int FMT, int SGM, int NSG, int LS, int U> static void launch_gemv(cons
     stream->parallel_for(sycl::nd_range<2>(global, local), kern{ a.Aq, a.SA, a.B, a.SB, a.C, a.M, a.N, a.NP, a.K, a.ldc });
 }
 
-template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> static void launch_gemm(const args & a, dpct::queue_ptr stream) {
-    using kern       = gemm<FMT, MT_M, MT_N, WG_M, WG_N>;
+template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N, bool SB2D>
+static void launch_gemm_sb(const args & a, dpct::queue_ptr stream) {
+    using kern       = gemm<FMT, MT_M, MT_N, WG_M, WG_N, SB2D>;
     const int mtiles = (a.M + MT_M * WG_M - 1) / (MT_M * WG_M);
     const int ntiles = (a.N + MT_N * WG_N - 1) / (MT_N * WG_N);
     // small batches leave most of the GPU idle: split K over work-groups and add the slices up after
@@ -888,6 +892,17 @@ template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> static void launch_ge
             C[(size_t) m * ldc + n] = v;
         });
     }
+}
+
+template <int FMT, int MT_M, int MT_N, int WG_M, int WG_N> static void launch_gemm(const args & a, dpct::queue_ptr stream) {
+    // only PQ2_0 reads the SB surface; 2D block I/O needs it at least 64 bytes wide (SPV_INTEL_2d_block_io)
+    if constexpr (FMT == FMT_PQ2) {
+        if (a.NP * 2 < 64) {
+            launch_gemm_sb<FMT, MT_M, MT_N, WG_M, WG_N, false>(a, stream);
+            return;
+        }
+    }
+    launch_gemm_sb<FMT, MT_M, MT_N, WG_M, WG_N, true>(a, stream);
 }
 
 template <int FMT, int SGM> static void launch_gemv_ls(const args & a, int ls, dpct::queue_ptr stream) {
