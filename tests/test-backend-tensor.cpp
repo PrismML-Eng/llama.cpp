@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 
 static size_t align_up(size_t x, size_t align) {
     return (x + align - 1) / align * align;
@@ -149,6 +150,56 @@ static bool test_tensor_n(ggml_backend_buffer_type_t buft) {
     }
 
     return true;
+}
+
+// verify batched reads of several MiB with uneven sizes, a zero-sized read and gaps in the output
+static bool test_tensor_n_large(ggml_backend_buffer_type_t buft) {
+    ggml_init_params params = {};
+    params.mem_size = ggml_tensor_overhead()*16;
+    params.no_alloc = true;
+
+    ggml_context_ptr ctx(ggml_init(params));
+    if (!ctx) {
+        return false;
+    }
+
+    std::vector<ggml_tensor *> tensors;
+    ggml_backend_buffer_ptr buf = alloc_tensors(ctx.get(), buft, { 5*1024*1024 + 3, 7, 3*1024*1024 + 1 }, tensors);
+    if (!buf) {
+        return false;
+    }
+
+    std::vector<std::vector<uint8_t>> src;
+    for (ggml_tensor * t : tensors) {
+        std::vector<uint8_t> bytes(ggml_nbytes(t));
+        for (size_t i = 0; i < bytes.size(); i++) {
+            bytes[i] = (uint8_t) ((i*2654435761u) >> 13);
+        }
+        ggml_backend_tensor_set(t, bytes.data(), 0, bytes.size());
+        src.push_back(std::move(bytes));
+    }
+
+    const std::vector<const ggml_tensor *> batch = { tensors[0], tensors[1], tensors[2], tensors[0], tensors[2] };
+    const std::vector<size_t> index   = { 0, 1, 2, 0, 2 };
+    const std::vector<size_t> offsets = { 4, 0, 0, 0, 8 };
+    const std::vector<size_t> sizes   = { src[0].size() - 4, src[1].size(), src[2].size(), 0, 1024 };
+
+    std::vector<size_t> data_offsets;
+    size_t total = 0;
+    for (size_t size : sizes) {
+        data_offsets.push_back(total);
+        total += size + 5;
+    }
+
+    std::vector<uint8_t> expected(total, 0xEE);
+    for (size_t i = 0; i < batch.size(); i++) {
+        std::copy_n(src[index[i]].begin() + offsets[i], sizes[i], expected.begin() + data_offsets[i]);
+    }
+
+    std::vector<uint8_t> out(total, 0xEE);
+    ggml_backend_tensor_get_n(batch.data(), out.data(), offsets.data(), sizes.data(), data_offsets.data(), batch.size());
+
+    return out == expected;
 }
 
 // verify batched tensor set/get and copy across two buffer types
@@ -598,7 +649,7 @@ int main() {
         const char * name = ggml_backend_dev_name(dev);
         ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
 
-        const bool ok = test_buft(buft);
+        const bool ok = test_buft(buft) && test_tensor_n_large(buft);
         printf("%s %s\n", name, ok ? "PASSED" : "FAILED");
         if (ok) {
             n_ok++;
