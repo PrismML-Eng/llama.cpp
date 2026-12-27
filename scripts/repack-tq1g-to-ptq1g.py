@@ -16,10 +16,13 @@ Usage:
 """
 import argparse
 import hashlib
+import logging
 import os
 import struct
 import time
 import numpy as np
+
+logger = logging.getLogger("repack-tq1g-to-ptq1g")
 
 TQ1_G_TYPE = 144
 PTQ1_G_TYPE = 146
@@ -200,6 +203,7 @@ def ggml_nbytes(tt: int, dims) -> int:
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(description="Losslessly repack TQ1_G GGUF to PTQ1_G.")
     parser.add_argument("src", help="Input TQ1_G GGUF file")
     parser.add_argument("dst", help="Output PTQ1_G GGUF file")
@@ -306,7 +310,7 @@ def main():
                     n_conv += 1
                     total_weights += (src_sz // 58) * 256
                     if n_conv % 52 == 0 or n_conv == 1:
-                        print(f"  converted {n_conv} ternary tensors ({total_weights / 1e9:.2f}B weights, {time.time() - t0:.1f}s)", flush=True)
+                        logger.info(f"  converted {n_conv} ternary tensors ({total_weights / 1e9:.2f}B weights, {time.time() - t0:.1f}s)")
                 else:
                     rem = src_sz
                     while rem > 0:
@@ -319,10 +323,10 @@ def main():
     os.replace(tmp_path, dst_path)
     digest = sha.hexdigest()
     fsize = os.path.getsize(dst_path)
-    print(f"DONE in {time.time() - t0:.1f}s: {dst_path}")
-    print(f"  converted={n_conv} ({total_weights:,} weights verified bit-exact), copied={n_copy}")
-    print(f"  size={fsize:,} bytes ({fsize / 1e9:.3f} GB)")
-    print(f"  sha256={digest}")
+    logger.info(f"DONE in {time.time() - t0:.1f}s: {dst_path}")
+    logger.info(f"  converted={n_conv} ({total_weights:,} weights verified bit-exact), copied={n_copy}")
+    logger.info(f"  size={fsize:,} bytes ({fsize / 1e9:.3f} GB)")
+    logger.info(f"  sha256={digest}")
     if args.write_sha256:
         with open(os.path.join(os.path.dirname(os.path.abspath(dst_path)), "SHA256SUMS"), "w", encoding="utf-8") as sf:
             sf.write(f"{digest}  {os.path.basename(dst_path)}\n")
