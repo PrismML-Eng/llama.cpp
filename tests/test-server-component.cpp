@@ -1,5 +1,7 @@
 #include "testing.h"
 
+#include "../tools/server/server-chat.h"
+#include "base64.hpp"
 #include "../tools/server/server-common.h"
 #include "../tools/server/server-decision.h"
 #include "../tools/server/server-schema.h"
@@ -355,7 +357,8 @@ static void test_server_pipe(testing & t) {
         server_pipe<int> p;
         std::thread producer([&]() {
             for (int i = 0; i < n; i++) {
-                p.write(int(i));
+                int x = i;
+                p.write(std::move(x));
             }
             p.close_write();
         });
@@ -553,6 +556,112 @@ static void test_glob_match(testing & t) {
     });
 }
 
+static void test_responses_inline_text_file(testing & t) {
+    const auto convert = [](const json & content) {
+        const auto body = server_chat_convert_responses_to_chatcmpl({
+            {"input", json::array({{{"role", "user"}, {"content", content}}})},
+        });
+        return body.at("messages").at(0).at("content");
+    };
+    const auto attachment = [](const std::string & encoded) {
+        return json{{"type", "input_file"}, {"file_data", "data:text/plain;base64," + encoded}};
+    };
+    const auto rejects = [&](const json & content, const char * reason) {
+        try {
+            convert(content);
+        } catch (const std::invalid_argument & e) {
+            return std::string(e.what()).find(reason) != std::string::npos;
+        }
+        return false;
+    };
+
+    t.test("preserve text and part order", [&](testing & t) {
+        const auto before = json{{"type", "input_text"}, {"text", "Read this:"}};
+        const auto after = json{{"type", "input_text"}, {"text", "What did it say?"}};
+        auto file = attachment("Y2Fmw6kK");
+        file["filename"] = "notes.txt";
+        const auto expected = convert(json::array({before, {{"type", "input_text"}, {"text", "caf\xC3\xA9\n"}}, after}));
+        t.assert_true("text file is expanded in place", convert(json::array({before, file, after})) == expected);
+        file["file_data"] = "data:text/plain;charset=utf-8;base64,Y2Fmw6kK";
+        t.assert_true("explicit UTF-8 charset", convert(json::array({before, file, after})) == expected);
+    });
+
+    t.test("reject unsupported sources", [&](testing & t) {
+        auto file = attachment("YQ==");
+        file["file_id"] = "file-123";
+        t.assert_true("file ID with inline data", rejects(json::array({file}), "file_id"));
+        file.erase("file_id");
+        file["file_url"] = "https://example.com/notes.txt";
+        t.assert_true("file URL with inline data", rejects(json::array({file}), "file_url"));
+        file.erase("file_url");
+        file["file_data"] = "data:application/pdf;base64,YQ==";
+        t.assert_true("non-text media type", rejects(json::array({file}), "text/plain"));
+        file["file_data"] = 1;
+        t.assert_true("non-string data", rejects(json::array({file}), "string 'file_data'"));
+    });
+
+    t.test("reject malformed text", [&](testing & t) {
+        for (const char * encoded : {"YQ", "YQ===", "YR==", "Y!=="}) {
+            t.assert_true(encoded, rejects(json::array({attachment(encoded)}), "invalid base64"));
+        }
+        for (const char * encoded : {"/w==", "wIA=", "7aCA", "AA=="}) {
+            t.assert_true(encoded, rejects(json::array({attachment(encoded)}), "UTF-8 text"));
+        }
+    });
+
+    t.test("limit cumulative decoded size", [&](testing & t) {
+        const auto half = attachment(base64::encode(std::string(512 * 1024, 'x')));
+        const auto content = convert(json::array({half, half}));
+        t.assert_equal("limit accepted", (size_t) 2, content.size());
+        t.assert_true("limit exceeded across parts", rejects(json::array({half, half, attachment("YQ==")}), "exceed 1 MiB"));
+    });
+}
+
+static void test_responses_refusal_replay(testing & t) {
+    const auto request = json::parse(R"({
+        "input": [
+            {"role": "user", "content": "What happened?"},
+            {
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                    {"type": "output_text", "text": "Here is what I know."},
+                    {"type": "refusal", "refusal": "I cannot answer the rest."}
+                ]
+            },
+            {"role": "user", "content": "What else would you need to know?"}
+        ]
+    })");
+    auto text_request = request;
+    text_request.at("input").at(1).at("content").at(1) = {{"type", "output_text"}, {"text", "I cannot answer the rest."}};
+    t.assert_true("refusal replay preserves assistant text and part order",
+        server_chat_convert_responses_to_chatcmpl(request) == server_chat_convert_responses_to_chatcmpl(text_request));
+}
+
+static void test_responses_search_arguments(testing & t) {
+    server_responses_tool_names names;
+    names.enable_tool_search();
+    const auto restore = [&](const char * arguments, const char * status) {
+        json item = {{"type", "function_call"}, {"name", names.tool_search_name()},
+                     {"arguments", arguments}, {"status", status}};
+        json result = {{"output", json::array({item})}};
+        server_chat_restore_responses_tool_names(result, names);
+        return result.at("output").at(0).at("arguments");
+    };
+    for (const char * invalid : {"", "[]", "null", "42", "\"text\"", "{"}) {
+        bool rejected = false;
+        try {
+            restore(invalid, "completed");
+        } catch (const std::invalid_argument &) {
+            rejected = true;
+        }
+        t.assert_true("reject invalid completed search arguments", rejected);
+    }
+    t.assert_true("accept empty object", restore("{}", "completed") == json::object());
+    t.assert_true("allow partial streaming arguments", restore("{", "in_progress") == json::object());
+}
+
 int main(int argc, char ** argv) {
     testing t;
 
@@ -574,6 +683,9 @@ int main(int argc, char ** argv) {
     t.test("decision_escape", test_decision_escape);
     t.test("rerank_template", test_rerank_template);
     t.test("decision_depth",  test_decision_depth);
+    t.test("responses_inline_text_file", test_responses_inline_text_file);
+    t.test("responses_refusal_replay", test_responses_refusal_replay);
+    t.test("responses_search_arguments", test_responses_search_arguments);
     t.test("glob_match",      test_glob_match);
     t.test("dry_sequence_breakers", test_dry_sequence_breakers);
 

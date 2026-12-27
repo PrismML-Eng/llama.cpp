@@ -1611,6 +1611,12 @@ Note that words held back by the model's delay at the time of a commit are attri
 
 See [OpenAI Responses API documentation](https://platform.openai.com/docs/api-reference/responses).
 
+`input_file` accepts inline UTF-8 plain text in `file_data` using `data:text/plain;base64,...` or `data:text/plain;charset=utf-8;base64,...`. Both this endpoint and `/v1/responses/input_tokens` treat the decoded bytes as a text part. Requests can contain up to 1 MiB of decoded attachment text in total. File IDs, file URLs, and other media types are unsupported.
+
+A `namespace` tool groups functions by name. Responses return the namespace and function name as separate fields in each `function_call`. To require a specific function, set `tool_choice` to `{"type":"function","namespace":"tickets","name":"get"}`.
+
+For client-executed tool search, include a `tool_search` tool with `execution: "client"` and an object parameter schema in `tools`. Describe the available tool groups in its description. With a client-executed `tool_search` declaration, functions marked with `defer_loading: true` are omitted from the prompt until supplied in a `tool_search_output`. Without that declaration, the server includes those functions immediately. The client performs the lookup and sends the returned `tool_search_call` and matching `tool_search_output` in the next request's input history. Keep the search declaration in that request's `tools`. Each search call must have a unique `call_id`, a JSON object in `arguments`, and exactly one subsequent output with the same `call_id`. An empty `tools` array represents no matches.
+
 *Examples:*
 
 You can use either Python `openai` library with appropriate checkpoints:
