@@ -180,7 +180,9 @@ void quantize_row_pq2_0m_ref_range(const float * GGML_RESTRICT x, block_pq2_0m *
     if (lo_idx < 0) lo_idx = 0;
     if (hi_idx >= qk) hi_idx = qk - 1;
 
-    const int K = 8; // buffer size: covers percentiles up to p6.25 / p93.75
+    // enum, not const int: a const int is not a constant expression in C, so
+    // lo_buf/hi_buf below would be VLAs (unsupported by MSVC).
+    enum { K = 8 }; // buffer size: covers percentiles up to p6.25 / p93.75
     // Clamp the order-statistic counts to K so the streaming buffers are always
     // large enough; percentiles beyond p6.25/p93.75 are clamped to the boundary
     // (nobody wants to clip more than 6.25% of a 2-bit block).

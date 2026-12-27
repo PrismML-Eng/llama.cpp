@@ -295,6 +295,16 @@ static void ggml_compute_forward_dup_to_q(
             ggml_get_type_traits_cpu(dst->type)->from_float) {
         // casting non-quantized types --> intermediate f32 --> quantized
         ggml_from_float_t const quantize_row_q = ggml_get_type_traits_cpu(dst->type)->from_float;
+
+        // PQ2_0M: honor the outlier-aware quantization range carried in op params (set by
+        // the KV cache, e.g. the context-shift write-back in llama_kv_cache::build_rope_shift),
+        // matching the set_rows path; defaults to p2/p98 when unset.
+        const bool is_pq2_0m = dst->type == GGML_TYPE_PQ2_0M;
+        const float lo     = ggml_get_op_params_f32(dst, 0);
+        const float hi     = ggml_get_op_params_f32(dst, 1);
+        const float lo_frac = (lo == 0.0f && hi == 0.0f) ? 0.02f : lo;
+        const float hi_frac = (lo == 0.0f && hi == 0.0f) ? 0.98f : hi;
+
         float * src0_f32 = (float *) params->wdata + (ne00 + CACHE_LINE_SIZE_F32) * ith;
 
         size_t id = 0;
@@ -311,7 +321,11 @@ static void ggml_compute_forward_dup_to_q(
                         src0_f32[i00] = type_conversion_table<src_t>::to_f32(src0_ptr[i00]);
                     }
 
-                    quantize_row_q(src0_f32, dst_ptr + id, ne00);
+                    if (is_pq2_0m) {
+                        quantize_row_pq2_0m_ref_range(src0_f32, (block_pq2_0m *) (dst_ptr + id), ne00, lo_frac, hi_frac);
+                    } else {
+                        quantize_row_q(src0_f32, dst_ptr + id, ne00);
+                    }
                     id += rs;
                 }
                 id += rs * (ne01 - ir1);
@@ -5656,8 +5670,8 @@ static void ggml_compute_forward_set_rows_pq2_0m(
     assert(ne02 % ne11 == 0);
     assert(ne03 % ne12 == 0);
 
-    const float lo = ((const float *) dst->op_params)[0];
-    const float hi = ((const float *) dst->op_params)[1];
+    const float lo = ggml_get_op_params_f32(dst, 0);
+    const float hi = ggml_get_op_params_f32(dst, 1);
     const float lo_d = (lo == 0.0f && hi == 0.0f) ? 0.02f : lo;
     const float hi_d = (lo == 0.0f && hi == 0.0f) ? 0.98f : hi;
 

@@ -2378,6 +2378,13 @@ ggml_tensor * llama_kv_cache::build_rope_shift(
         tmp = llama_mul_mat_hadamard(ctx, tmp, rot);
 
         tmp = ggml_cpy(ctx, tmp, cur);
+
+        // the shifted cells must be requantized with the same outlier-aware range as the
+        // rest of the cache: pass it via op params, exactly like the cpy_k/cpy_v set_rows
+        // write-backs do (the CPU cpy path and the Vulkan cpy shader read the range from
+        // here; without it the shifted cells would use the p2/p98 default instead of
+        // --kv-pq2-lo/--kv-pq2-hi)
+        set_pq2_0m_op_params(tmp, cur, kv_pq2_0m_lo, kv_pq2_0m_hi);
     } else {
         // we rotate only the first n_rot dimensions
         tmp = ggml_rope_ext_inplace(ctx, cur,
