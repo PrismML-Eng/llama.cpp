@@ -1622,6 +1622,146 @@ typedef decltype(kernel_mul_mv_ptq1_0_f32_sn<8>) mul_mv_ptq1_0_sn_t;
 template [[host_name("kernel_mul_mv_ptq1_0_f32_sn_r4")]] kernel mul_mv_ptq1_0_sn_t kernel_mul_mv_ptq1_0_f32_sn<4>;
 template [[host_name("kernel_mul_mv_ptq1_0_f32_sn_r8")]] kernel mul_mv_ptq1_0_sn_t kernel_mul_mv_ptq1_0_f32_sn<8>;
 
+// PTQ1_0 verify, N = 2..4 columns (speculative decoding's verify pass). kernel_mul_mv_ptq1_0_f32_sn with the
+// activations of all N columns staged per block (c[N][16], sumy[N]): each thread reads its weight bytes once,
+// decodes each lut field once as an fp16 subnormal, and fmas it into every column's accumulator. Per column the
+// arithmetic is the sn kernel's (same per-block scale and (acc - sumy) correction) and, with the dispatch's default
+// K split, the same block order, so a column follows the 1-row decode kernel's operation order; vs the collapse
+// kernel only the float accumulation order differs.
+// Threadgroups of nr0 rows split K over nsg simdgroups; partial sums meet in threadgroup memory.
+template<int nr0, int N>
+kernel void kernel_mul_mv_ptq1_0_f32_snc(
+        constant ggml_metal_kargs_mul_mv & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        threadgroup  char * shmem [[threadgroup(0)]],
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiitg[[thread_index_in_threadgroup]],
+        ushort tiisg[[thread_index_in_simdgroup]],
+        ushort sgitg[[simdgroup_index_in_threadgroup]],
+        ushort nsg  [[simdgroups_per_threadgroup]]) {
+    threadgroup ushort * lut  = (threadgroup ushort *) shmem;
+    threadgroup float  * sums = (threadgroup float  *) (shmem + 256*sizeof(ushort));
+
+    for (short i = tiitg; i < 256; i += 32*nsg) {
+        lut[i] = ptq1_0_lut[i];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const int nb        = args.ne00/QK_PTQ1_0;
+    const int first_row = tgpig.x*nr0;
+
+    const uint rowb = (uint) args.nb01;
+    device const char * base = src0 + (uint64_t) first_row*args.nb01;
+    const int nrow_valid = args.ne01 - first_row;
+
+    const uint colb = (uint) args.nb11;
+
+    const short ix = tiisg/8;
+    const short it = tiisg%8;
+
+    const short  nq = it >> 1;
+    const ushort mq = (ushort) (3u << (2*nq));
+    const float  sq = (float) (1u << (24 - 2*nq));
+
+    float c[N][16];
+    float sumf[nr0][N];
+    FOR_UNROLL (short row = 0; row < nr0; row++) {
+        FOR_UNROLL (short col = 0; col < N; col++) {
+            sumf[row][col] = 0.f;
+        }
+    }
+
+    for (int ib = ix + 4*sgitg; ib < nb; ib += 4*nsg) {
+        float sumy[N];
+
+        FOR_UNROLL (short col = 0; col < N; col++) {
+            device const float * yb = (device const float *) (src1 + col*colb) + ib*QK_PTQ1_0;
+            float sy = 0.f;
+            FOR_UNROLL (short n = 0; n < 5; n++) {
+                const float s  = (float) (1u << (24 - 2*n));
+                const float v0 = yb[n*16 + 2*it + 0];
+                const float v1 = yb[n*16 + 2*it + 1];
+                const float v2 = yb[80 + n*8 + it];
+                sy += (v0 + v1) + v2;
+                c[col][2*n + 0] = v0*s;
+                c[col][2*n + 1] = v1*s;
+                c[col][10 + n]  = v2*s;
+            }
+            {
+                const float v = yb[120 + it];
+                sy += v;
+                c[col][15] = v*sq;
+            }
+            sumy[col] = sy;
+        }
+
+        const uint ob = (uint) ib*sizeof(block_ptq1_0);
+        FOR_UNROLL (short row = 0; row < nr0; row++) {
+            device const char * pb = base + ((uint) min((int) row, nrow_valid - 1)*rowb + ob);
+
+            const ushort b01 = *((device const ushort *) (pb + 2*it));
+            const ushort b2p = *((device const ushort *) (pb + 16 + 2*(it >> 1)));
+            const uint   qx  = *((device const uint   *) (pb + 24));   // qh[0], qh[1], d
+            const uint   w01 = (uint) lut[b01 & 0xFF] | ((uint) lut[b01 >> 8] << 16);
+            const ushort w2  = lut[(b2p >> (8*(it & 1))) & 0xFF];
+            const ushort wq  = lut[(qx >> (8*(it & 1))) & 0xFF] & mq;
+
+            float acc[N];
+            FOR_UNROLL (short col = 0; col < N; col++) {
+                acc[col] = 0.f;
+            }
+            FOR_UNROLL (short n = 0; n < 5; n++) {
+                const half2 h01 = as_type<half2>(w01 & (0x00030003u << (2*n)));
+                const half  h2  = as_type<half>((ushort) (w2 & (3u << (2*n))));
+                FOR_UNROLL (short col = 0; col < N; col++) {
+                    acc[col] = fma((float) h01[0], c[col][2*n + 0], acc[col]);
+                    acc[col] = fma((float) h01[1], c[col][2*n + 1], acc[col]);
+                    acc[col] = fma((float) h2,     c[col][10 + n],  acc[col]);
+                }
+            }
+            const float hq = (float) as_type<half>(wq);
+            const float d  = (float) as_type<half>((ushort) (qx >> 16));
+            FOR_UNROLL (short col = 0; col < N; col++) {
+                acc[col] = fma(hq, c[col][15], acc[col]);
+                sumf[row][col] += d * (acc[col] - sumy[col]);
+            }
+        }
+    }
+
+    FOR_UNROLL (short row = 0; row < nr0; row++) {
+        FOR_UNROLL (short col = 0; col < N; col++) {
+            const float t = simd_sum(sumf[row][col]);
+            if (tiisg == 0) {
+                sums[(sgitg*N + col)*nr0 + row] = t;
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // nr0*N <= 32 outputs per threadgroup, one lane each: lane = col*nr0 + row
+    if (sgitg == 0 && tiisg < nr0*N) {
+        const short row = tiisg % nr0;
+        const short col = tiisg / nr0;
+        if (first_row + row < args.ne01) {
+            float t = 0.f;
+            for (short s = 0; s < nsg; s++) {
+                t += sums[(s*N + col)*nr0 + row];
+            }
+            ((device float *) dst)[(uint64_t) col*args.ne0 + first_row + row] = t;
+        }
+    }
+}
+
+typedef decltype(kernel_mul_mv_ptq1_0_f32_snc<8, 2>) mul_mv_ptq1_0_snc_t;
+template [[host_name("kernel_mul_mv_ptq1_0_f32_sn_c2_r4")]] kernel mul_mv_ptq1_0_snc_t kernel_mul_mv_ptq1_0_f32_snc<4, 2>;
+template [[host_name("kernel_mul_mv_ptq1_0_f32_sn_c2_r8")]] kernel mul_mv_ptq1_0_snc_t kernel_mul_mv_ptq1_0_f32_snc<8, 2>;
+template [[host_name("kernel_mul_mv_ptq1_0_f32_sn_c3_r4")]] kernel mul_mv_ptq1_0_snc_t kernel_mul_mv_ptq1_0_f32_snc<4, 3>;
+template [[host_name("kernel_mul_mv_ptq1_0_f32_sn_c3_r8")]] kernel mul_mv_ptq1_0_snc_t kernel_mul_mv_ptq1_0_f32_snc<8, 3>;
+template [[host_name("kernel_mul_mv_ptq1_0_f32_sn_c4_r4")]] kernel mul_mv_ptq1_0_snc_t kernel_mul_mv_ptq1_0_f32_snc<4, 4>;
+template [[host_name("kernel_mul_mv_ptq1_0_f32_sn_c4_r8")]] kernel mul_mv_ptq1_0_snc_t kernel_mul_mv_ptq1_0_f32_snc<8, 4>;
+
 // 2-bit coefficient pre-pass (GGML_METAL_PQ2_COEF, 1..3 rows): the activations are staged once per column as base-4
 // collapse coefficients, the same float arithmetic as the stock PQ2_0 kernels at 1..3 rows.
 // Layout per column and block: [it*16 + j] the 16 base-4 collapse coefficients of thread it (il = 16*it),
