@@ -49,7 +49,7 @@ concurrency:
 
 jobs:
   server:
-    runs-on: hf-jobs-cpu-performance
+    runs-on: ubuntu-26.04
 
     strategy:
       matrix:
@@ -71,7 +71,7 @@ jobs:
           sudo apt install -y build-essential cmake python3-full
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           restore: false
           save: false
