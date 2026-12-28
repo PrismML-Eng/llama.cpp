@@ -693,6 +693,7 @@ template [[host_name("kernel_mul_mm_id_tensor_tq1_0_f16")]]   kernel mul_mm_id_t
 template [[host_name("kernel_mul_mm_id_tensor_f8_e4m3_bf16")]] kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<bfloat, bfloat, block_f8_e4m3, 2, dequantize_f8_e4m3, float, bfloat>;
 #endif
 
+#ifdef GGML_METAL_HAS_TENSOR_COOP
 // PQ2_0 x F32 for a few src1 rows (speculative verify widths). One simdgroup owns a
 // 16 x 32 output tile (16 src1 rows by 32 weight rows) in a matmul2d destination
 // cooperative tensor for its whole K range. Weights are decoded straight into the
@@ -828,6 +829,7 @@ template [[host_name("kernel_mul_mm_pq2_0_f32_fewrow_cb2_ks2")]] kernel mul_mm_p
 template [[host_name("kernel_mul_mm_pq2_0_f32_fewrow_cb4_ks1")]] kernel mul_mm_pq2_0_fewrow_t kernel_mul_mm_pq2_0_f32_fewrow<4, 1>;
 template [[host_name("kernel_mul_mm_pq2_0_f32_fewrow_cb1_ks2")]] kernel mul_mm_pq2_0_fewrow_t kernel_mul_mm_pq2_0_f32_fewrow<1, 2>;
 template [[host_name("kernel_mul_mm_pq2_0_f32_fewrow_cb2_ks1")]] kernel mul_mm_pq2_0_fewrow_t kernel_mul_mm_pq2_0_f32_fewrow<2, 1>;
+#endif // GGML_METAL_HAS_TENSOR_COOP
 
 #ifdef GGML_METAL_HAS_TENSOR_DIRECT
 // Experimental M5 direct-operand Q2/PQ2 path, enabled only by an explicit host switch.
