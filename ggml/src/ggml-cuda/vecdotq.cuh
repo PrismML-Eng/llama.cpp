@@ -115,8 +115,10 @@ static __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
 
 #define VDR_PQ2_0_Q8_1_MMVQ 1  // one 32-element chunk at a time (same per-chunk codec as Q2_0)
 #define VDR_PTQ1_0_Q8_1_MMVQ 4 // whole 128 block per call: keeps the byte walk uniform across lanes
+#define VDR_PTQ1_G_Q8_1_MMVQ 4
 #define VDR_PQ2_0_Q8_1_MMQ  2  // Q2_0 group 128: 4 32-element chunks per block
 #define VDR_PTQ1_0_Q8_1_MMQ  2  // expanded to signed bytes in the MMQ tile loader
+#define VDR_PTQ1_G_Q8_1_MMQ  2
 
 #define VDR_Q4_0_Q8_1_MMVQ 2
 #define VDR_Q4_0_Q8_1_MMQ  4
@@ -1003,6 +1005,33 @@ static __device__ __forceinline__ void vec_dot_ptq1_0_q8_1_multi(const void * __
 #    undef PTQ1_DS
 }
 #endif
+
+// Fallback for HIP; NVIDIA uses the PT layout path in mmvq-ptq1_g.cuh.
+static __device__ __forceinline__ float vec_dot_ptq1_g_q8_1(const void * __restrict__ vbq,
+                                                            const block_q8_1 * __restrict__ bq8_1,
+                                                            const int & kbx,
+                                                            const int & iqs) {
+#if defined(GGML_USE_HIP)
+    const block_ptq1_g * bq = (const block_ptq1_g *) vbq + kbx;
+    const float sc = ptq1_g_scale_table[bq->s];
+    float acc = 0.0f;
+#pragma unroll
+    for (int c = 0; c < 8; ++c) {
+        int s = 0;
+#pragma unroll
+        for (int e = 0; e < 16; ++e) {
+            const int idx = 16*c + e;
+            s += ptq1_g_trit(bq, idx) * (int) bq8_1[iqs + (idx >> 5)].qs[idx & 31];
+        }
+        const int gi = (bq->g[c >> 2] >> (2*(c & 3))) & 3;
+        acc += __low2float(bq8_1[iqs + (c >> 1)].ds) * ptq1_g_gain_table[gi] * (float) s;
+    }
+    return sc * acc;
+#else
+    GGML_UNUSED(vbq); GGML_UNUSED(bq8_1); GGML_UNUSED(kbx); GGML_UNUSED(iqs);
+    return 0.0f;
+#endif
+}
 
 // PTQ1_0 x Q8_1. One call consumes the full 128-weight block.
 static __device__ __forceinline__ float vec_dot_ptq1_0_q8_1(const void * __restrict__ vbq,

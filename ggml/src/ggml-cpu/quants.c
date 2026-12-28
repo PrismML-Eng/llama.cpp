@@ -332,6 +332,74 @@ void ggml_vec_dot_pq2_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, 
     *s = sumf;
 }
 
+void ggml_vec_dot_ptq1_g_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    const int qk = QK_PTQ1_G;
+    const int nb = n / qk;
+
+    assert(n % qk == 0);
+    assert(nrc == 1);
+    UNUSED(nrc);
+    UNUSED(bx);
+    UNUSED(by);
+    UNUSED(bs);
+
+    const block_ptq1_g * GGML_RESTRICT x = vx;
+    const block_q8_0   * GGML_RESTRICT y = vy;
+
+    static const float   gain_table[4]    = { GGML_PTQ1_G_GAIN_TABLE };
+    static const float   scale_table[256] = { GGML_PTQ1_G_SCALE_TABLE };
+    static const uint8_t pow3[6]          = { 1, 3, 9, 27, 81, 243 };
+    static const size_t  stages[3]        = { 32, 16, 8 };
+
+    float sumf = 0.0f;
+
+    for (int i = 0; i < nb; i++) {
+        int8_t q[QK_PTQ1_G];
+        int o = 0;
+
+        size_t j = 0;
+        for (size_t st = 0; st < 3; ++st) {
+            const size_t c = stages[st];
+            for (; j + c <= sizeof(x->qs); j += c) {
+                for (size_t nn = 0; nn < 5; ++nn) {
+                    for (size_t m = 0; m < c; ++m) {
+                        const uint8_t v  = x[i].qs[j + m] * pow3[nn];
+                        const int16_t xi = ((uint16_t) v * 3) >> 8;
+                        q[o++] = (int8_t) (xi - 1);
+                    }
+                }
+            }
+        }
+        for (size_t nn = 0; nn < 4; ++nn) {
+            for (size_t h = 0; h < sizeof(x->qh); ++h) {
+                const uint8_t v  = x[i].qh[h] * pow3[nn];
+                const int16_t xi = ((uint16_t) v * 3) >> 8;
+                q[o++] = (int8_t) (xi - 1);
+            }
+        }
+        assert(o == QK_PTQ1_G);
+
+        const float d0 = scale_table[x[i].s];
+        float sumi = 0.0f;
+
+        for (int k = 0; k < 4; k++) {
+            const block_q8_0 * GGML_RESTRICT yb = &y[i * 4 + k];
+            const float d1 = GGML_CPU_FP16_TO_FP32(yb->d);
+            const int g_lo = (x[i].g[k >> 1] >> (4 * (k & 1)))     & 3;
+            const int g_hi = (x[i].g[k >> 1] >> (4 * (k & 1) + 2)) & 3;
+            int s0 = 0, s1 = 0;
+            for (int e = 0; e < 16; ++e) {
+                s0 += (int) q[32*k + e]      * (int) yb->qs[e];
+                s1 += (int) q[32*k + 16 + e] * (int) yb->qs[16 + e];
+            }
+            sumi += d1 * (gain_table[g_lo] * (float) s0 + gain_table[g_hi] * (float) s1);
+        }
+        sumf += d0 * sumi;
+    }
+
+    *s = sumf;
+}
+
 // PTQ1_0 x Q8_0. The trits are stored base-3 interleaved rather than in element
 // order, so decode a block into element order first using the same traversal as
 // dequantize_row_ptq1_0 -- that keeps the two provably in step. Four Q8_0 blocks

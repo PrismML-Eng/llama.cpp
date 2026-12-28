@@ -1090,6 +1090,64 @@ struct ggml_cuda_type_traits<GGML_TYPE_PTQ1_0> {
     static constexpr int qi = QI_PTQ1_0;
 };
 
+static const __device__ float ptq1_g_gain_table[4]    = { GGML_PTQ1_G_GAIN_TABLE };
+static const __device__ float ptq1_g_scale_table[256] = { GGML_PTQ1_G_SCALE_TABLE };
+
+static __device__ __forceinline__ float ptq1_g_gain_sel(const uint32_t idx) {
+    const float lo = (idx & 1u) ? 0.86f : 0.62f;
+    const float hi = (idx & 1u) ? 1.48f : 1.12f;
+    return (idx & 2u) ? hi : lo;
+}
+
+static __device__ __forceinline__ float ptq1_g_scale_ldg(const uint32_t idx) {
+    return __ldg(&ptq1_g_scale_table[idx]);
+}
+
+static __device__ __forceinline__ int ptq1_g_trit(const block_ptq1_g * x, const int e) {
+    uint8_t b;
+    int n;
+    if (e < 80) {
+        b = x->qs[e & 15];              n = e >> 4;
+    } else if (e < 120) {
+        const int t = e - 80;
+        b = x->qs[16 + (t & 7)];        n = t >> 3;
+    } else {
+        const int t = e - 120;
+        b = x->qh[t & 1];               n = t >> 1;
+    }
+    uint32_t v = b;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        if (i < n) {
+            v = (v * 3) & 0xFF;
+        }
+    }
+    return (int) ((v * 3) >> 8) - 1;
+}
+
+#if !defined(GGML_USE_HIP)
+// Loads qs[0..23] from a 29-byte block via aligned 32-bit loads and funnel shifts (always in-bounds for 4-byte aligned tensor bases).
+static __device__ __forceinline__ void ptq1_g_load_qs(const block_ptq1_g * bq, uint32_t (&w)[6]) {
+    const uintptr_t addr  = (uintptr_t) bq;
+    const uint32_t  shift = (uint32_t) (addr & 3u) * 8u;
+    const uint32_t * a    = (const uint32_t *) (addr & ~(uintptr_t) 3u);
+    const uint32_t a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6];
+    w[0] = __funnelshift_r(a0, a1, shift);
+    w[1] = __funnelshift_r(a1, a2, shift);
+    w[2] = __funnelshift_r(a2, a3, shift);
+    w[3] = __funnelshift_r(a3, a4, shift);
+    w[4] = __funnelshift_r(a4, a5, shift);
+    w[5] = __funnelshift_r(a5, a6, shift);
+}
+#endif
+
+template<>
+struct ggml_cuda_type_traits<GGML_TYPE_PTQ1_G> {
+    static constexpr int qk = QK_PTQ1_G;
+    static constexpr int qr = QR_PTQ1_G;
+    static constexpr int qi = QI_PTQ1_G;
+};
+
 // Activation (src1) q8_1 layouts produced by quantize_row_q8_1_cuda and consumed by the MMVQ kernels.
 // Every layout keeps block_q8_1's bytes per row, so launcher strides in block_q8_1 units are valid
 // for all three; only the byte order inside a column differs.
@@ -1113,6 +1171,9 @@ static constexpr __host__ __device__ ggml_cuda_q8_1_layout ggml_cuda_q8_1_layout
 #else
     if (type_src0 == GGML_TYPE_Q1_0) {
         return ncols_dst == 1 ? GGML_CUDA_Q8_1_Q1B : GGML_CUDA_Q8_1_AOS;
+    }
+    if (type_src0 == GGML_TYPE_PTQ1_G) {
+        return GGML_CUDA_Q8_1_PT;
     }
     if (type_src0 != GGML_TYPE_PTQ1_0) {
         return GGML_CUDA_Q8_1_AOS;
