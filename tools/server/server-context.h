@@ -11,6 +11,7 @@
 #include <mutex>
 #include <set>
 
+struct server_responses_tool_names;
 struct server_context_impl; // private implementation
 
 struct server_context_meta {
@@ -147,7 +148,8 @@ private:
             const json & data,
             const std::vector<raw_buffer> & files,
             task_response_type res_type,
-            const common_chat_session & chat_session = {});
+            const common_chat_session & chat_session = {},
+            std::shared_ptr<const server_responses_tool_names> tool_names = nullptr);
     std::unique_ptr<server_res_generator> handle_slots_save(const server_http_req & req, int id_slot);
     std::unique_ptr<server_res_generator> handle_slots_restore(const server_http_req & req, int id_slot);
     std::unique_ptr<server_res_generator> handle_slots_erase(const server_http_req &, int id_slot);

@@ -31,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <filesystem>
+#include <set>
 #include <random>
 #include <utility>
 #include <fstream>
@@ -5313,7 +5314,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             const json & data,
             const std::vector<raw_buffer> & files,
             task_response_type res_type,
-            const common_chat_session & chat_session) {
+            const common_chat_session & chat_session,
+            std::shared_ptr<const server_responses_tool_names> tool_names) {
     GGML_ASSERT(type == SERVER_TASK_TYPE_COMPLETION || type == SERVER_TASK_TYPE_INFILL);
 
     auto res = create_response();
@@ -5413,7 +5415,11 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             json arr = json::array();
             for (auto & res : all_results.results) {
                 GGML_ASSERT(dynamic_cast<server_task_result_cmpl_final*>(res.get()) != nullptr);
-                arr.push_back(res->to_json());
+                json result = res->to_json();
+                if (tool_names) {
+                    server_chat_restore_responses_tool_names(result, *tool_names);
+                }
+                arr.push_back(std::move(result));
             }
             GGML_ASSERT(!arr.empty() && "empty results");
             if (arr.size() == 1) {
@@ -5461,6 +5467,25 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             dynamic_cast<server_task_result_cmpl_final*>  (first_result.get()) != nullptr
         );
 
+        auto format_responses_events = [tool_names, sequence_number = size_t(0), search_items = std::set<std::string>()](json & events) mutable {
+            if (tool_names) {
+                server_chat_restore_responses_tool_names(events, *tool_names, &search_items);
+            }
+            auto number_event = [&sequence_number](json & event) {
+                if (event.contains("data") && event.at("data").is_object()) {
+                    event.at("data")["sequence_number"] = ++sequence_number;
+                }
+            };
+            if (events.is_array()) {
+                for (auto & event : events) {
+                    number_event(event);
+                }
+            } else {
+                number_event(events);
+            }
+            return format_oai_resp_sse(events);
+        };
+
         // next responses are streamed
         // to be sent immediately
         json first_result_json = first_result->to_json();
@@ -5469,19 +5494,30 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         } else if (res_type == TASK_RESPONSE_TYPE_ANTHROPIC) {
             res->data = format_anthropic_sse(first_result_json);
         } else if (res_type == TASK_RESPONSE_TYPE_OAI_RESP) {
-            res->data = format_oai_resp_sse(first_result_json);
+            res->data = format_responses_events(first_result_json);
         } else {
             res->data = format_oai_sse(first_result_json);
         }
         res->status = 200;
         res->content_type = "text/event-stream";
-        res->set_next([res_this = res.get(), res_type, sse_ping_interval](std::string & output) -> bool {
-            static auto format_error = [](task_response_type res_type, const json & res_json) {
+        res->set_next([res_this = res.get(), res_type, sse_ping_interval, format_responses_events = std::move(format_responses_events)](std::string & output) mutable -> bool {
+            auto format_error = [&format_responses_events](task_response_type res_type, const json & res_json) {
                 if (res_type == TASK_RESPONSE_TYPE_ANTHROPIC) {
                     return format_anthropic_sse({
                         {"event", "error"},
                         {"data", res_json},
                     });
+                } else if (res_type == TASK_RESPONSE_TYPE_OAI_RESP) {
+                    json event = {
+                        {"event", "error"},
+                        {"data", {
+                            {"type", "error"},
+                            {"code", json_value(res_json, "type", std::string("server_error"))},
+                            {"message", json_value(res_json, "message", std::string())},
+                            {"param", nullptr}
+                        }}
+                    };
+                    return format_responses_events(event);
                 } else {
                     return format_oai_sse(json {{ "error", res_json }});
                 }
@@ -5564,7 +5600,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     if (res_type == TASK_RESPONSE_TYPE_ANTHROPIC) {
                         output = format_anthropic_sse(res_json);
                     } else if (res_type == TASK_RESPONSE_TYPE_OAI_RESP) {
-                        output = format_oai_resp_sse(res_json);
+                        output = format_responses_events(res_json);
                     } else {
                         output = format_oai_sse(res_json);
                     }
@@ -6064,7 +6100,8 @@ void server_routes::init_routes() {
     this->post_responses_oai = [this](const server_http_req & req) {
         auto res = create_response();
         std::vector<raw_buffer> files;
-        json body = server_chat_convert_responses_to_chatcmpl(json::parse(req.body));
+        auto tool_names = std::make_shared<server_responses_tool_names>();
+        json body = server_chat_convert_responses_to_chatcmpl(json::parse(req.body), tool_names.get());
         SRV_DBG("%s\n", "Request converted: OpenAI Responses -> OpenAI Chat Completions");
         SRV_DBG("converted request: %s\n", body.dump().c_str());
         common_chat_session session;
@@ -6073,14 +6110,16 @@ void server_routes::init_routes() {
             body,
             meta->chat_params,
             files,
-            session);
+            session,
+            /* allow_implicit_assistant_prefill */ false);
         return handle_completions_impl(
             req,
             SERVER_TASK_TYPE_COMPLETION,
             body_parsed,
             files,
             TASK_RESPONSE_TYPE_OAI_RESP,
-            session);
+            session,
+            std::move(tool_names));
     };
 
     this->post_responses_tok_oai = [this](const server_http_req & req) {
@@ -7146,7 +7185,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_count_tokens(const s
             body,
             meta->chat_params,
             files,
-            session);
+            session,
+            /* allow_implicit_assistant_prefill */ res_type != TASK_RESPONSE_TYPE_OAI_RESP);
     json prompt = body_parsed.at("prompt");
     // SRV_DBG("prompt = %s\n", prompt.dump().c_str());
 
