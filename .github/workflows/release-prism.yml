@@ -45,6 +45,8 @@ jobs:
           fetch-depth: 0
 
       - name: ccache
+        # Homebrew builds LLVM from source to install ccache on macos-15-intel.
+        if: matrix.arch != 'x64'
         uses: ggml-org/ccache-action@v1.2.21
         with:
           key: macOS-latest-${{ matrix.arch }}
@@ -225,7 +227,7 @@ jobs:
           fetch-depth: 0
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.21
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: windows-latest-cpu-${{ matrix.arch }}
           variant: ccache
@@ -293,7 +295,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install ccache
-        uses: ggml-org/ccache-action@v1.2.21
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: windows-cuda-${{ matrix.cuda }}-${{ matrix.arch }}
           max-size: 1G # a CUDA/HIP build overflowed the 500M default and evicted mid-run
@@ -446,7 +448,7 @@ jobs:
           fetch-depth: 0
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.21
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: windows-latest-vulkan-x64
           variant: ccache
@@ -597,7 +599,7 @@ jobs:
           key: rocm-${{ env.HIPSDK_INSTALLER_VERSION }}-${{ runner.os }}
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.21
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: windows-latest-hip-${{ env.HIPSDK_INSTALLER_VERSION }}-${{ matrix.name }}-x64
           max-size: 1G # a CUDA/HIP build overflowed the 500M default and evicted mid-run
@@ -830,7 +832,7 @@ jobs:
           cache-dependency-path: "tools/ui/package-lock.json"
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.21
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: prism-release-windows-2022-x64-sycl
 

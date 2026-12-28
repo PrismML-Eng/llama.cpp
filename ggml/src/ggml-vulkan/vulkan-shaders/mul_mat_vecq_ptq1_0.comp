@@ -17,6 +17,7 @@
 // Enable integer dot product optionally: allows compilation on GPUs without hardware DP4A (e.g. AMD Polaris / Vega)
 #extension GL_EXT_integer_dot_product : enable
 
+#define MMQ
 #define B_TYPE block_q8_1_x4
 
 #include "mul_mat_vec_base.glsl"
