@@ -586,6 +586,10 @@ void llama_model_saver::add_tensors_from_model() {
     add_tensor(model->hc_head_up);
     add_tensor(model->res_scale_in);
     add_tensor(model->res_scale_in_b);
+    add_tensor(model->tok_embd_in);
+    add_tensor(model->tok_embd_rot);
+    add_tensor(model->output_in);
+    add_tensor(model->output_rot);
 
     // looped architectures alias physical tensors across cache slots; save each
     // tensor once. a different tensor with an existing name still asserts below

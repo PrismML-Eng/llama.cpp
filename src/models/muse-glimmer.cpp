@@ -31,9 +31,9 @@ void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader &) {
     const int64_t n_had = 512;
     const int64_t n_q   = n_embd_head_k * n_head;
     tok_embd_in  = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "in_scale"), {n_embd},       TENSOR_NOT_REQUIRED);
-    tok_embd_rot = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "hadamard"), {n_had, n_had}, TENSOR_NOT_REQUIRED);
+    tok_embd_rot = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "hadamard"), {n_had, n_had}, TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
     output_in    = create_tensor(tn(LLM_TENSOR_OUTPUT,     "in_scale"), {n_embd},       TENSOR_NOT_REQUIRED);
-    output_rot   = create_tensor(tn(LLM_TENSOR_OUTPUT,     "hadamard"), {n_had, n_had}, TENSOR_NOT_REQUIRED);
+    output_rot   = create_tensor(tn(LLM_TENSOR_OUTPUT,     "hadamard"), {n_had, n_had}, TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
 
     for (int i = 0; i < n_layer; ++i) {
         auto & layer = layers[i];
@@ -63,7 +63,7 @@ void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader &) {
         layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd, n_ff}, 0);
 
         const int R = TENSOR_NOT_REQUIRED;
-        layer.rot           = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "hadamard",  i), {n_had, n_had}, R);
+        layer.rot           = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "hadamard",  i), {n_had, n_had}, R | TENSOR_SKIP_IF_VIRTUAL);
         layer.wq_in         = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "in_scale",  i), {n_embd}, R);
         layer.wq_out        = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "out_scale", i), {n_q},    R);
         layer.wk_in         = create_tensor(tn(LLM_TENSOR_ATTN_K,    "in_scale",  i), {n_embd}, R);
