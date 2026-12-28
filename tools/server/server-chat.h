@@ -17,13 +17,13 @@ struct server_responses_tool_names {
     using qualified_name = std::pair<std::string, std::string>;
 
     void reserve(const std::string & name);
+    std::string allocate(const std::string & base);
     std::string add(const std::string & ns, const std::string & name);
     const qualified_name * find(const std::string & alias) const;
     void enable_tool_search();
     const std::string & tool_search_name() const { return search_name; }
 
 private:
-    std::string allocate(const std::string & base);
     std::set<std::string> used;
     std::map<qualified_name, std::string> forward;
     std::map<std::string, qualified_name> reverse;

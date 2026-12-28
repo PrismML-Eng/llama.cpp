@@ -272,9 +272,6 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body, serve
                 json_value(item, "namespace", std::string()).empty()) {
                 names.reserve(json_value(item, "name", std::string()));
             }
-            if (!client_search) {
-                continue;
-            }
             if (type == "tool_search_call") {
                 const auto call_id = json_value(item, "call_id", std::string());
                 if (item.value("execution", "") != "client" || !item.contains("arguments") ||
@@ -290,8 +287,10 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body, serve
                 if (!item.contains("tools") || !item.at("tools").is_array()) {
                     throw std::invalid_argument("'tool_search_output.tools' must be an array");
                 }
-                for (const auto & tool : item.at("tools")) {
-                    search_tools.push_back(tool);
+                if (client_search) {
+                    for (const auto & tool : item.at("tools")) {
+                        search_tools.push_back(tool);
+                    }
                 }
             }
         }
@@ -323,8 +322,13 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body, serve
             }
         }
     }
+    std::string search_name;
     if (client_search) {
         names.enable_tool_search();
+        search_name = names.tool_search_name();
+    } else if (!seen_searches.empty()) {
+        // Compaction can replay past calls without enabling search for this request.
+        search_name = names.allocate("tool_search");
     }
 
     json chatcmpl_body = response_body;
@@ -357,13 +361,14 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body, serve
         };
 
         for (json item : input_value) {
-            if (client_search && item.value("type", "") == "tool_search_call") {
+            if (item.value("type", "") == "tool_search_call") {
                 item["type"] = "function_call";
-                item["name"] = names.tool_search_name();
+                item["name"] = search_name;
                 item["arguments"] = item.at("arguments").dump();
-            } else if (client_search && item.value("type", "") == "tool_search_output") {
+            } else if (item.value("type", "") == "tool_search_output") {
                 item["type"] = "function_call_output";
-                item["output"] = item.at("tools").empty() ? "No tools matched." : "Matching tools are now available.";
+                item["output"] = item.at("tools").empty() ? "No tools matched." :
+                                 client_search ? "Matching tools are now available." : "Matching tools were found.";
             }
             bool merge_prev = !chatcmpl_messages.empty() && chatcmpl_messages.back().value("role", "") == "assistant";
 

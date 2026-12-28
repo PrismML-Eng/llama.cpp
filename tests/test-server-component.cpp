@@ -639,6 +639,45 @@ static void test_responses_refusal_replay(testing & t) {
         server_chat_convert_responses_to_chatcmpl(request) == server_chat_convert_responses_to_chatcmpl(text_request));
 }
 
+static void test_responses_search_replay(testing & t) {
+    auto request = json::parse(R"({
+        "input": [
+            {"type": "tool_search_call", "execution": "client", "call_id": "s1", "arguments": {"query": "lookup"}},
+            {"type": "tool_search_output", "execution": "client", "call_id": "s1", "tools": [{"type": "function", "name": "lookup"}]}
+        ]
+    })");
+
+    const auto replay = server_chat_convert_responses_to_chatcmpl(request);
+    const auto & messages = replay.at("messages");
+    const auto & call = messages.at(0).at("tool_calls").at(0);
+    t.assert_true("keep search call", call.at("function").at("name") == "tool_search");
+    t.assert_true("keep search result", messages.at(1).at("tool_call_id") == "s1" && call.at("id") == "s1");
+    t.assert_true("leave tools disabled", !replay.contains("tools"));
+
+    request["tools"] = json::array();
+    t.assert_true("empty tools", server_chat_convert_responses_to_chatcmpl(request) == replay);
+
+    auto active = request;
+    active["tools"].push_back({{"type", "tool_search"}, {"execution", "client"}, {"parameters", json::object()}});
+    const auto tools = server_chat_convert_responses_to_chatcmpl(active).at("tools");
+    t.assert_true("load matches with active search", tools.size() == 2 && tools.at(1).at("function").at("name") == "lookup");
+
+    request["tools"].push_back({{"type", "function"}, {"name", "tool_search"}, {"defer_loading", true}});
+    const auto body = server_chat_convert_responses_to_chatcmpl(request);
+    t.assert_true("keep only the declared function", body.at("tools").size() == 1 &&
+        body.at("tools").at(0).at("function").at("name") == "tool_search");
+    t.assert_true("avoid name collision", body.at("messages").at(0).at("tool_calls").at(0).at("function").at("name") != "tool_search");
+
+    request["input"].at(1)["call_id"] = "other";
+    bool rejected = false;
+    try {
+        server_chat_convert_responses_to_chatcmpl(request);
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    t.assert_true("reject mismatched history", rejected);
+}
+
 static void test_responses_search_arguments(testing & t) {
     server_responses_tool_names names;
     names.enable_tool_search();
@@ -685,6 +724,7 @@ int main(int argc, char ** argv) {
     t.test("decision_depth",  test_decision_depth);
     t.test("responses_inline_text_file", test_responses_inline_text_file);
     t.test("responses_refusal_replay", test_responses_refusal_replay);
+    t.test("responses_search_replay", test_responses_search_replay);
     t.test("responses_search_arguments", test_responses_search_arguments);
     t.test("glob_match",      test_glob_match);
     t.test("dry_sequence_breakers", test_dry_sequence_breakers);
