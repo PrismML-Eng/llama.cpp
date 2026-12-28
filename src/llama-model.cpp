@@ -472,6 +472,24 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
         return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
     }
 
+    // same for the optional scales of rotated files: out_scale follows the weight's ne[1], in_scale its ne[0]
+    for (const auto & [suffix, axis] : { std::pair<std::string, int>{".out_scale", 1}, {".in_scale", 0} }) {
+        if (tensor_name.size() <= suffix.size() ||
+                tensor_name.compare(tensor_name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            continue;
+        }
+        const std::string weight_name = tensor_name.substr(0, tensor_name.size() - suffix.size()) + ".weight";
+        const ggml_tensor * w = ud->model->get_tensor(weight_name.c_str());
+        if (w != nullptr) {
+            ggml_backend_meta_split_state ws = llama_meta_device_get_split_state(w, userdata);
+            if (ws.axis == (axis == 1 ? GGML_BACKEND_SPLIT_AXIS_1 : GGML_BACKEND_SPLIT_AXIS_0) && tensor->ne[0] == w->ne[axis]) {
+                ws.axis = GGML_BACKEND_SPLIT_AXIS_0;
+                return ws;
+            }
+        }
+        return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+    }
+
     static const std::regex pattern_q_weight        ("blk\\.\\d*\\.attn_q.weight");
     static const std::regex pattern_kv_weight       ("blk\\.\\d*\\.attn_(k|v).weight");
     static const std::regex pattern_v_exps_weight   ("blk\\.\\d*\\.attn_v_exps.weight"); // K2 Horizon MoVA

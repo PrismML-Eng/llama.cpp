@@ -64,6 +64,9 @@ void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader &) {
 
         const int R = TENSOR_NOT_REQUIRED;
         layer.rot           = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "hadamard",  i), {n_had, n_had}, R | TENSOR_SKIP_IF_VIRTUAL);
+        if (layer.rot && split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
+            throw std::runtime_error("LLAMA_SPLIT_MODE_TENSOR is not supported for muse-glimmer files with rotations, use -sm layer");
+        }
         layer.wq_in         = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "in_scale",  i), {n_embd}, R);
         layer.wq_out        = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "out_scale", i), {n_q},    R);
         layer.wk_in         = create_tensor(tn(LLM_TENSOR_ATTN_K,    "in_scale",  i), {n_embd}, R);
