@@ -3,6 +3,7 @@
 // Not bit-identical to standard MMQ: activations use a per-128-K int8 absmax scale, coarser than q8_1's per-32.
 
 #include "common.cuh"
+#include "common-context.cuh"
 
 #include <mutex>
 #include <unordered_map>
