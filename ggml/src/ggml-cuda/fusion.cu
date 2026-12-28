@@ -2627,7 +2627,7 @@ int ggml_cuda_try_ptq1_g_out_scale(ggml_backend_cuda_context & ctx, const ggml_c
     if (node->op != GGML_OP_MUL_MAT ||
             !node->src[0] || node->src[0]->type != GGML_TYPE_PTQ1_G ||
             !node->src[1] || node->src[1]->type != GGML_TYPE_F32 ||
-            node->src[2] || node->type != GGML_TYPE_F32 ||
+            node->src[2] || node->src[3] || node->type != GGML_TYPE_F32 ||
             (node->flags & GGML_TENSOR_FLAG_OUTPUT) ||
             !ggml_is_contiguous(node) || !ggml_is_contiguous(node->src[0]) || !ggml_is_contiguous(node->src[1]) ||
             ggml_node_get_use_count(cgraph, node_idx) != 1 ||

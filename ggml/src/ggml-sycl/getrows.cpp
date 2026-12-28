@@ -414,7 +414,7 @@ static void get_rows_sycl_float(ggml_backend_sycl_context & ctx, const ggml_tens
             nb3 % 16 == 0 && (uintptr_t) src0_dd % 16 == 0 && (uintptr_t) dst_dd % 16 == 0) {
             const int64_t ne00_v = ne00 / 4;
             const sycl::range<3> block_dims(1, 1, SYCL_GET_ROWS_BLOCK_SIZE);
-            const sycl::range<3> block_nums(ne11 * ne12, ne10, (ne00_v + SYCL_GET_ROWS_BLOCK_SIZE - 1) / SYCL_GET_ROWS_BLOCK_SIZE);
+            const int block_num_x = (ne00_v + SYCL_GET_ROWS_BLOCK_SIZE - 1) / SYCL_GET_ROWS_BLOCK_SIZE;
             const size_t s1 = nb1 / sizeof(vec_t);
             const size_t s2 = nb2 / sizeof(vec_t);
             const size_t s3 = nb3 / sizeof(vec_t);
@@ -423,8 +423,10 @@ static void get_rows_sycl_float(ggml_backend_sycl_context & ctx, const ggml_tens
             const size_t s12 = nb12 / ggml_element_size(src1);
             const vec_t * src0_v = (const vec_t *) src0_dd;
             vec_t *       dst_v  = (vec_t *) dst_dd;
-            stream->parallel_for(sycl::nd_range<3>(block_nums * block_dims, block_dims), [=](sycl::nd_item<3> item_ct1) {
-                k_get_rows_float(src0_v, src1_dd, dst_v, ne00_v, ne12, s1, s2, s3, nb01, nb02, nb03, s10, s11, s12, item_ct1);
+            get_rows_launch_chunked(ne11 * ne12, ne10, block_num_x, [&](const sycl::range<3> & block_nums, int64_t i10_0) {
+                stream->parallel_for(sycl::nd_range<3>(block_nums * block_dims, block_dims), [=](sycl::nd_item<3> item_ct1) {
+                    k_get_rows_float(src0_v, src1_dd, dst_v, ne00_v, ne12, s1, s2, s3, nb01, nb02, nb03, s10, s11, s12, i10_0, item_ct1);
+                });
             });
             return;
         }
