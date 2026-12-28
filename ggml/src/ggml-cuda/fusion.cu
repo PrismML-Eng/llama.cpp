@@ -10,6 +10,7 @@
 #include "gated_delta_net.cuh"
 #include "getrows.cuh"
 #include "inkling2.cuh"
+#include "l2-hint.cuh"
 #include "mm.cuh"
 #include "mmq-few.cuh"
 #include "mmvf.cuh"
@@ -2269,7 +2270,7 @@ static bool ggml_cuda_fwht_q8_find_uses(const ggml_cgraph * cgraph, const int i_
                 continue;
             }
             const ggml_type ct = t->src[0] ? t->src[0]->type : GGML_TYPE_COUNT;
-            const bool type_ok = ct == GGML_TYPE_PTQ1_0 || (accept_pq2 && ct == GGML_TYPE_PQ2_0);
+            const bool type_ok = ct == GGML_TYPE_PTQ1_0 || ct == GGML_TYPE_PTQ1_G || (accept_pq2 && ct == GGML_TYPE_PQ2_0);
             if (t->op != GGML_OP_MUL_MAT || s != 1 || !type_ok || (wtype != GGML_TYPE_COUNT && ct != wtype) ||
                     ggml_get_op_params_i32(t, 1) == GGML_HINT_SRC0_IS_HADAMARD ||
                     t->type != GGML_TYPE_F32 || src->type != GGML_TYPE_F32 || !ggml_is_contiguous(src) ||
@@ -2335,7 +2336,7 @@ static bool ggml_cuda_fwht_mmq_find_uses(const ggml_cgraph * cgraph, const int i
                 continue;
             }
             const ggml_type ct = t->src[0] ? t->src[0]->type : GGML_TYPE_COUNT;
-            if (t->op != GGML_OP_MUL_MAT || s != 1 || (ct != GGML_TYPE_PTQ1_0 && ct != GGML_TYPE_PQ2_0) ||
+            if (t->op != GGML_OP_MUL_MAT || s != 1 || (ct != GGML_TYPE_PTQ1_0 && ct != GGML_TYPE_PTQ1_G && ct != GGML_TYPE_PQ2_0) ||
                     ggml_get_op_params_i32(t, 1) == GGML_HINT_SRC0_IS_HADAMARD ||
                     t->type != GGML_TYPE_F32 || src->type != GGML_TYPE_F32 || !ggml_is_contiguous(src) ||
                     src->ne[2] != 1 || src->ne[3] != 1 || t->src[0]->ne[2] != 1 || t->src[0]->ne[3] != 1 ||
@@ -2617,6 +2618,36 @@ int ggml_cuda_try_fwht_q8(ggml_backend_cuda_context & ctx, const ggml_cgraph * c
         ctx.fwht_q8().set(u.aliases[a], e);
     }
     return consumed;
+}
+
+// Fuse trailing 1D row out_scale multiply directly into the PTQ1_G PT mat-vec epilogue.
+// Returns the number of nodes consumed (2), or 0.
+int ggml_cuda_try_ptq1_g_out_scale(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int node_idx) {
+    const ggml_tensor * node = cgraph->nodes[node_idx];
+    if (node->op != GGML_OP_MUL_MAT ||
+            !node->src[0] || node->src[0]->type != GGML_TYPE_PTQ1_G ||
+            !node->src[1] || node->src[1]->type != GGML_TYPE_F32 ||
+            node->src[2] || node->type != GGML_TYPE_F32 ||
+            (node->flags & GGML_TENSOR_FLAG_OUTPUT) ||
+            !ggml_is_contiguous(node) || !ggml_is_contiguous(node->src[0]) || !ggml_is_contiguous(node->src[1]) ||
+            ggml_node_get_use_count(cgraph, node_idx) != 1 ||
+            node_idx + 1 >= cgraph->n_nodes || cgraph->nodes[node_idx + 1]->op != GGML_OP_MUL) {
+        return 0;
+    }
+    ggml_tensor * mul = cgraph->nodes[node_idx + 1];
+    const ggml_tensor * sc = mul->src[0] == node ? mul->src[1] : (mul->src[1] == node ? mul->src[0] : nullptr);
+    const int cc = ggml_cuda_info().devices[ctx.device].cc;
+    if (!sc || sc == node || sc->type != GGML_TYPE_F32 || mul->type != GGML_TYPE_F32 ||
+            !ggml_is_contiguous(sc) || !ggml_is_contiguous(mul) || !ggml_are_same_shape(mul, node) ||
+            sc->ne[0] != node->ne[0] || sc->ne[1] != 1 || sc->ne[2] != 1 || sc->ne[3] != 1 ||
+            !ggml_cuda_should_use_mmvq(GGML_TYPE_PTQ1_G, cc, node->src[1]->ne[1]) ||
+            !ggml_cuda_mmvq_ptq1_g_can_use_pt(node->src[0], mul)) {
+        return 0;
+    }
+    g_ggml_cuda_ptq1_g_out_scale = (const float *) sc->data;
+    ggml_cuda_mul_mat_vec_q(ctx, node->src[0], node->src[1], nullptr, mul);
+    g_ggml_cuda_ptq1_g_out_scale = nullptr;
+    return 2;
 }
 // GDN conv chain (on by default, GGML_CUDA_GDN_FUSION=0 disables it). For n_t tokens of one sequence (a decode step, n_t = 1, or a
 // speculative verify step, n_t = 2..GGML_CUDA_GDN_CONV_MAX_TOKENS), a hybrid-model gated delta net layer runs these
@@ -3403,7 +3434,7 @@ static bool ggml_cuda_hadamard_feeds_ptq1(const ggml_cgraph * cgraph, int i_mm) 
             continue;
         }
         if (t->op == GGML_OP_MUL_MAT && (t->src[1] == mm || t->src[1] == alias) && t->src[0] &&
-                t->src[0]->type == GGML_TYPE_PTQ1_0) {
+                (t->src[0]->type == GGML_TYPE_PTQ1_0 || t->src[0]->type == GGML_TYPE_PTQ1_G)) {
             return true;
         }
     }

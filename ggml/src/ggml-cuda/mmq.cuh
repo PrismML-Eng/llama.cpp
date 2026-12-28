@@ -154,6 +154,7 @@ static constexpr __device__ ggml_cuda_mmq_load_tiles_t ggml_cuda_mmq_get_load_ti
         case GGML_TYPE_PQ2_0:   return ggml_cuda_mmq_load_tiles_pq2_0<type, J, fallback>;
 #if !defined(GGML_USE_HIP)
         case GGML_TYPE_PTQ1_0:  return ggml_cuda_mmq_load_tiles_ptq1_0<type, J, fallback>;
+        case GGML_TYPE_PTQ1_G:  return ggml_cuda_mmq_load_tiles_ptq1_g<type, J, fallback>;
 #endif // !defined(GGML_USE_HIP)
         case GGML_TYPE_Q4_0:    return ggml_cuda_mmq_load_tiles_q4_0<type, J, fallback>;
         case GGML_TYPE_Q4_1:    return ggml_cuda_mmq_load_tiles_q4_1<type, J, fallback>;
@@ -199,6 +200,9 @@ static constexpr __device__ ggml_cuda_mmq_vec_dot_t ggml_cuda_mmq_get_vec_dot() 
     if constexpr (type == GGML_TYPE_PTQ1_0) {
         static_assert(sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, "PTQ1_0 uses the Q8_0 SRAM layout");
         return ggml_cuda_mmq_vec_dot_ptq1_0_q8_1<type, J, fallback>;
+    } else if constexpr (type == GGML_TYPE_PTQ1_G) {
+        static_assert(sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, "PTQ1_G uses the Q8_0 SRAM layout");
+        return ggml_cuda_mmq_vec_dot_ptq1_g_q8_1<type, J, fallback>;
     } else
 #endif // !defined(GGML_USE_HIP)
     if constexpr (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0) {

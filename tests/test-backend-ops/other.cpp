@@ -4129,6 +4129,7 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_Q8_0, 96, 70, 50, 1, 1, true));
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_Q4_K, 512, 70, 50, 2, 1, false));
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_IQ2_XXS, 256, 70, 50, 1, 1, false));
+    test_cases.emplace_back(new test_get_rows(GGML_TYPE_PTQ1_G, 256, 5, 4, 1, 1, false));
     // ARC-LAB: MTP chain draft-token lookups (PTQ1_0 token_embd rows, Bonsai width 5120, 1..8 rows): bit-exact
     for (int r : {1, 4, 8}) {
         test_cases.emplace_back(new test_get_rows(GGML_TYPE_PTQ1_0, 5120, 300, r, 1, 1, false, false, 0, true));

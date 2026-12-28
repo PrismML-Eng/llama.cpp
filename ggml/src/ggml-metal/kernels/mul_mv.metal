@@ -1505,6 +1505,109 @@ typedef decltype(kernel_mul_mv_pq2_0_f32_sn<8>) mul_mv_pq2_0_sn_t;
 template [[host_name("kernel_mul_mv_pq2_0_f32_sn_r4")]]  kernel mul_mv_pq2_0_sn_t kernel_mul_mv_pq2_0_f32_sn<4>;
 template [[host_name("kernel_mul_mv_pq2_0_f32_sn_r8")]]  kernel mul_mv_pq2_0_sn_t kernel_mul_mv_pq2_0_f32_sn<8>;
 
+// kernel_mul_mv_pq2_0_f32_sn for N columns, each weight is decoded once for all of them
+template<int nr0, int N>
+kernel void kernel_mul_mv_pq2_0_f32_snc(
+        constant ggml_metal_kargs_mul_mv & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        threadgroup  float * shmem [[threadgroup(0)]],
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiisg[[thread_index_in_simdgroup]],
+        ushort sgitg[[simdgroup_index_in_threadgroup]],
+        ushort nsg  [[simdgroups_per_threadgroup]]) {
+    const int nb        = args.ne00/QK_PQ2_0;
+    const int first_row = tgpig.x*nr0;
+
+    const uint rowb = (uint) args.nb01;
+    device const char * base = src0 + (uint64_t) first_row*args.nb01;
+    const int nrow_valid = args.ne01 - first_row;
+
+    const uint colb = (uint) args.nb11;
+
+    const short ix = tiisg/8;
+    const short il = (tiisg%8)*16;
+
+    float yl[N][16];
+    float sumf[nr0][N];
+    FOR_UNROLL (short row = 0; row < nr0; row++) {
+        FOR_UNROLL (short col = 0; col < N; col++) {
+            sumf[row][col] = 0.f;
+        }
+    }
+
+    for (int ib = ix + 4*sgitg; ib < nb; ib += 4*nsg) {
+        float sumy[N];
+
+        FOR_UNROLL (short col = 0; col < N; col++) {
+            device const float * yb = (device const float *) (src1 + col*colb) + ib*QK_PQ2_0 + il;
+            float sy = 0.f;
+            FOR_UNROLL (short j = 0; j < 16; j++) {
+                yl[col][j] = yb[j];
+                sy += yl[col][j];
+            }
+            sumy[col] = sy;
+        }
+
+        const uint ob = (uint) ib*sizeof(block_pq2_0);
+        FOR_UNROLL (short row = 0; row < nr0; row++) {
+            device const char * pb = base + ((uint) min((int) row, nrow_valid - 1)*rowb + ob);
+            const float d = (float) *((device const half *) pb);
+            device const ushort * qs = (device const ushort *) (pb + sizeof(half) + il/4);
+            const uint w = (uint) qs[0] | ((uint) qs[1] << 16);
+
+            float al[N]; // bytes 0, 2: q * 2^-24
+            float ah[N]; // bytes 1, 3: q * 2^-16
+            FOR_UNROLL (short col = 0; col < N; col++) {
+                al[col] = 0.f;
+                ah[col] = 0.f;
+            }
+            FOR_UNROLL (short f = 0; f < 4; f++) {
+                const uint  x  = w >> (2*f);
+                const half2 lo = as_type<half2>(x & 0x00030003u);
+                const half2 hi = as_type<half2>(x & 0x03000300u);
+                FOR_UNROLL (short col = 0; col < N; col++) {
+                    al[col] = fma((float) lo[0], yl[col][0*4 + f], al[col]);
+                    ah[col] = fma((float) hi[0], yl[col][1*4 + f], ah[col]);
+                    al[col] = fma((float) lo[1], yl[col][2*4 + f], al[col]);
+                    ah[col] = fma((float) hi[1], yl[col][3*4 + f], ah[col]);
+                }
+            }
+            FOR_UNROLL (short col = 0; col < N; col++) {
+                sumf[row][col] += d * (fma(al[col], 16777216.0f, ah[col]*65536.0f) - sumy[col]);
+            }
+        }
+    }
+
+    FOR_UNROLL (short row = 0; row < nr0; row++) {
+        FOR_UNROLL (short col = 0; col < N; col++) {
+            const float t = simd_sum(sumf[row][col]);
+            if (tiisg == 0) {
+                shmem[(sgitg*N + col)*nr0 + row] = t;
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // one lane per output, nr0*N <= 32
+    if (sgitg == 0 && tiisg < nr0*N) {
+        const short row = tiisg % nr0;
+        const short col = tiisg / nr0;
+        if (first_row + row < args.ne01) {
+            float t = 0.f;
+            for (short s = 0; s < nsg; s++) {
+                t += shmem[(s*N + col)*nr0 + row];
+            }
+            ((device float *) dst)[(uint64_t) col*args.ne0 + first_row + row] = t;
+        }
+    }
+}
+
+typedef decltype(kernel_mul_mv_pq2_0_f32_snc<8, 2>) mul_mv_pq2_0_snc_t;
+template [[host_name("kernel_mul_mv_pq2_0_f32_sn_c2_r4")]] kernel mul_mv_pq2_0_snc_t kernel_mul_mv_pq2_0_f32_snc<4, 2>;
+template [[host_name("kernel_mul_mv_pq2_0_f32_sn_c2_r8")]] kernel mul_mv_pq2_0_snc_t kernel_mul_mv_pq2_0_f32_snc<8, 2>;
+
 // PTQ1_0 decode, 1 row. ptq1_0_lut turns a byte into its five trits as 2-bit fields at bits 0, 2, 4, 6, 8, and a
 // field in the low bits of a half is the exact subnormal t*2^(2n-24): one and decodes a trit, two of them when two
 // bytes share a half2, and the fma converts it to fp32 for free. The floor chain of ptq1_0_dot_reg spent a multiply

@@ -57,6 +57,7 @@ bool ggml_cuda_try_gdn_gather_skip(ggml_backend_cuda_context & ctx, const ggml_c
 // Hadamard rotations that quantize their own output; return the number of nodes consumed (0: not fused)
 int ggml_cuda_try_glu_fwht_mmq(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int node_idx);
 int ggml_cuda_try_fwht_q8(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int node_idx);
+int ggml_cuda_try_ptq1_g_out_scale(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int node_idx);
 
 // GGML_CUDA_TAIL_VERIFY / GGML_CUDA_MOE_EP_VERIFY: fused results waiting for the comparison at their unfused node
 struct ggml_cuda_tail_verify_entry {

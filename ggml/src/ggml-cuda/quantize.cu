@@ -24,6 +24,7 @@ static mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(const ggml_type type_x) {
         case GGML_TYPE_PQ2_0:
 #if !defined(GGML_USE_HIP)
         case GGML_TYPE_PTQ1_0:
+        case GGML_TYPE_PTQ1_G:
 #endif
         case GGML_TYPE_TQ1_0:
         case GGML_TYPE_TQ2_0:

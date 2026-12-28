@@ -462,6 +462,88 @@ struct test_mul_mat_hadamard : public test_mul_mat {
     }
 };
 
+// PQ2_0 code 3 is +2, which the s2 XMX layout cannot hold. The reorder has to detect it once and leave the
+// tensor in the regular block layout; a weight with code 3 checks that fallback against the reference.
+struct test_mul_mat_pq2_code3 : public test_mul_mat {
+    test_mul_mat_pq2_code3(int64_t m = 32, int64_t n = 16, int64_t k = 1024)
+        : test_mul_mat(GGML_TYPE_PQ2_0, GGML_TYPE_F32, m, n, k, { 1, 1 }, { 1, 1 }) {}
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type != GGML_TYPE_PQ2_0) {
+                init_tensor_uniform(t);
+                continue;
+            }
+            // raw blocks: fp16 d = 0.5, then every seventh weight is code 3 (+2), the rest cycle -1, 0, +1
+            const int64_t      nblocks = ggml_nelements(t) / ggml_blck_size(t->type);
+            const size_t       blk     = ggml_type_size(t->type);
+            const uint16_t     d       = ggml_fp32_to_fp16(0.5f);
+            std::vector<uint8_t> raw(nblocks * blk, 0);
+            for (int64_t b = 0; b < nblocks; ++b) {
+                uint8_t * p = raw.data() + b * blk;
+                memcpy(p, &d, sizeof(d));
+                for (size_t i = 2; i < blk; ++i) {
+                    for (int j = 0; j < 4; ++j) {
+                        const int     e    = 4 * (int) (i - 2) + j;
+                        const uint8_t code = (e + b) % 7 == 0 ? 3 : (uint8_t) ((e + b) % 3);
+                        p[i] |= code << (2 * j);
+                    }
+                }
+            }
+            ggml_backend_tensor_set(t, raw.data(), 0, raw.size());
+        }
+    }
+
+    std::string vars() override {
+        return test_mul_mat::vars() + ",pq2_code3=1";
+    }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return ggml_op_name(GGML_OP_MUL_MAT);
+    }
+};
+
+// PQ2_0 with a different scale on every weight row: d = 0.25 * (1 + row), codes cycle -1, 0, +1. Uniform init gives
+// every row a scale close to 1, so a kernel that reads the wrong row's scale stays under the NMSE limit there.
+struct test_mul_mat_pq2_row_scales : public test_mul_mat {
+    test_mul_mat_pq2_row_scales(int64_t m = 16, int64_t n = 9, int64_t k = 1024)
+        : test_mul_mat(GGML_TYPE_PQ2_0, GGML_TYPE_F32, m, n, k, { 1, 1 }, { 1, 1 }) {}
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type != GGML_TYPE_PQ2_0) {
+                init_tensor_uniform(t);
+                continue;
+            }
+            const int64_t        nblocks = ggml_nelements(t) / ggml_blck_size(t->type);
+            const int64_t        per_row = t->ne[0] / ggml_blck_size(t->type);
+            const size_t         blk     = ggml_type_size(t->type);
+            std::vector<uint8_t> raw(nblocks * blk, 0);
+            for (int64_t b = 0; b < nblocks; ++b) {
+                uint8_t *      p = raw.data() + b * blk;
+                const uint16_t d = ggml_fp32_to_fp16(0.25f * (float) (1 + b / per_row));
+                memcpy(p, &d, sizeof(d));
+                for (size_t i = 2; i < blk; ++i) {
+                    for (int j = 0; j < 4; ++j) {
+                        p[i] |= (uint8_t) ((4 * (int) (i - 2) + j + b) % 3) << (2 * j);
+                    }
+                }
+            }
+            ggml_backend_tensor_set(t, raw.data(), 0, raw.size());
+        }
+    }
+
+    std::string vars() override {
+        return test_mul_mat::vars() + ",pq2_row_scales=1";
+    }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return ggml_op_name(GGML_OP_MUL_MAT);
+    }
+};
+
 // FP4 W4A8 path (GGML_PREC_Q8 on src1 disallows 4-bit activations), or with prec = GGML_PREC_Q4 the W4A4 path requested by the graph
 struct test_mul_mat_w4a8 : public test_mul_mat {
     const ggml_prec prec;
@@ -1369,6 +1451,32 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
             test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_0, GGML_TYPE_F32, mk[0], n, mk[1], {1, 1}, {1, 1}));
         }
     }
+    // PQ2_0 / PTQ1_0 on the SYCL XMX path: narrow 2D surfaces and every GEMM tile branch. The weight rows (m)
+    // include 16 or fewer, where the scale surface is only NP * 2 = 32 bytes wide and the C store surface (N * 4
+    // bytes) is narrower than the 64-byte 2D block; the token counts (n) are all past the 8-row GEMV cutoff and
+    // cover M = 17..32 and, with K = 6144, the K >= 6144 tile branch of M = 33..64
+    for (ggml_type t : { GGML_TYPE_PQ2_0, GGML_TYPE_PTQ1_0 }) {
+        for (int64_t m : { 1, 8, 15, 16, 17, 67 }) {
+            for (int64_t n : { 9, 17, 33, 65, 129 }) {
+                for (int64_t k : { 1024, 6144 }) {
+                    test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32, m, n, k, { 1, 1 }, { 1, 1 }));
+                }
+            }
+        }
+    }
+    // PQ2_0 code 3 (+2) has no s2 value: the SYCL XMX reorder checks for it once and falls back to the regular path
+    test_cases.emplace_back(new test_mul_mat_pq2_code3(32, 16, 1024));
+    test_cases.emplace_back(new test_mul_mat_pq2_code3(67, 9, 6144));
+    // PQ2_0 rows with clearly different scales, on the plain-load scale path (16 or fewer rows) past the GEMV cutoff
+    for (int64_t m : { 8, 15, 16 }) {
+        for (int64_t n : { 9, 33 }) {
+            test_cases.emplace_back(new test_mul_mat_pq2_row_scales(m, n, 1024));
+        }
+    }
+    // the same for PQ2_0 at 2 columns (Metal GGML_METAL_PQ2_SNC=1)
+    for (auto mk : std::vector<std::array<int64_t, 2>>{{10240, 5120}, {17408, 5120}, {5120, 17408}, {6144, 5120}, {5120, 6144}, {248320, 5120}}) {
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PQ2_0, GGML_TYPE_F32, mk[0], 2, mk[1], {1, 1}, {1, 1}));
+    }
     // PTQ1_0 1..8-row batches on shapes the SYCL T2 path takes (N % 16 == 0, K % 128 == 0): with GGML_SYCL_PTQ1_T2=all
     // they run on the GEMV, and with GGML_SYCL_T2_VGEMM_MIN=k the k..8-row ones on GemmMT in the GEMV's K-slice order
     // (N <= 8192: 4 slices, N > 8192: 2)
@@ -1757,6 +1865,18 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
             // test cases with large batch size
             test_cases.emplace_back(new test_mul_mat(type_a, type_b, 16, 8, 256, {1536, 1}, {1, 1}));
         }
+    }
+
+    // PTQ1_G: PT mat-vec (1..4), PT/MMQ boundary (5..8), MMQ tensor core (16..128), mul_mat_id
+    for (int n : {1, 2, 3, 4, 5, 8, 16, 64, 128}) {
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 64, n, 4096, {1, 1}, {1, 1}));
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 67, n, 6656, {1, 1}, {1, 1}));
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 128, n, 512, {1, 1}, {1, 1}));
+    }
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 7, 3, 384, {2, 2}, {2, 1}));
+    for (int n : {1, 4, 16}) {
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 4, 2, false, 64, n, 512));
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_PTQ1_G, GGML_TYPE_F32, 4, 2, true,  67, n, 512));
     }
 
     // PTQ1_0 small batches, row tails and broadcast dimensions.
