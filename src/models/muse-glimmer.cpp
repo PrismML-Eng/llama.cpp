@@ -12,6 +12,7 @@ void llama_model_muse_glimmer::load_arch_hparams(llama_model_loader & ml) {
 
     hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
     load_swa_pattern(ml, 4);
+    hparams.rope_pattern = hparams.is_swa_impl;
 
     switch (hparams.n_layer()) {
         case 52: type = LLM_TYPE_30B; break;
@@ -30,9 +31,9 @@ void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader &) {
     const int64_t n_had = 512;
     const int64_t n_q   = n_embd_head_k * n_head;
     tok_embd_in  = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "in_scale"), {n_embd},       TENSOR_NOT_REQUIRED);
-    tok_embd_rot = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "hadamard"), {n_had, n_had}, TENSOR_NOT_REQUIRED);
+    tok_embd_rot = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "hadamard"), {n_had, n_had}, TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
     output_in    = create_tensor(tn(LLM_TENSOR_OUTPUT,     "in_scale"), {n_embd},       TENSOR_NOT_REQUIRED);
-    output_rot   = create_tensor(tn(LLM_TENSOR_OUTPUT,     "hadamard"), {n_had, n_had}, TENSOR_NOT_REQUIRED);
+    output_rot   = create_tensor(tn(LLM_TENSOR_OUTPUT,     "hadamard"), {n_had, n_had}, TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
 
     for (int i = 0; i < n_layer; ++i) {
         auto & layer = layers[i];
@@ -62,7 +63,10 @@ void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader &) {
         layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd, n_ff}, 0);
 
         const int R = TENSOR_NOT_REQUIRED;
-        layer.rot           = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "hadamard",  i), {n_had, n_had}, R);
+        layer.rot           = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "hadamard",  i), {n_had, n_had}, R | TENSOR_SKIP_IF_VIRTUAL);
+        if (layer.rot && split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
+            throw std::runtime_error("LLAMA_SPLIT_MODE_TENSOR is not supported for muse-glimmer files with rotations, use -sm layer");
+        }
         layer.wq_in         = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "in_scale",  i), {n_embd}, R);
         layer.wq_out        = create_tensor(tn(LLM_TENSOR_ATTN_Q,    "out_scale", i), {n_q},    R);
         layer.wk_in         = create_tensor(tn(LLM_TENSOR_ATTN_K,    "in_scale",  i), {n_embd}, R);
@@ -80,7 +84,7 @@ void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader &) {
     }
 }
 
-llama_model_muse_glimmer::graph::graph(const llama_model & model, const llm_graph_params & params)
+llama_model_muse_glimmer::graph::graph(const llm_graph_params & params)
     : llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -92,14 +96,14 @@ llama_model_muse_glimmer::graph::graph(const llama_model & model, const llm_grap
     ggml_tensor * inpL;
 
     // Optional rotated projection: scale input channels, rotate, multiply, scale output rows
-    auto rmm = [&](ggml_tensor * w, ggml_tensor * in_s, ggml_tensor * out_s, ggml_tensor * rot, ggml_tensor * x, ggml_tensor * w_s = nullptr) {
+    auto rmm = [&](ggml_tensor * w, ggml_tensor * in_s, ggml_tensor * out_s, ggml_tensor * rot, ggml_tensor * x) {
         if (in_s) {
             x = ggml_mul(ctx0, x, in_s);
             if (rot) {
                 x = llama_mul_mat_hadamard(ctx0, x, rot);
             }
         }
-        x = build_lora_mm(w, x, w_s);
+        x = build_lora_mm(w, x);
         if (out_s) {
             x = ggml_mul(ctx0, x, out_s);
         }
@@ -126,13 +130,7 @@ llama_model_muse_glimmer::graph::graph(const llama_model & model, const llm_grap
         // expose per-layer residual for speculative drafts (see LLM_KV_TARGET_LAYERS).
         res->t_layer_inp[il] = inpL;
 
-        const float freq_base_l  = model.get_rope_freq_base (cparams, il);
-        const float freq_scale_l = model.get_rope_freq_scale(cparams, il);
-
         ggml_tensor * inpSA = inpL;
-
-        // RoPE runs on the SWA layers, NoPE on full ones.
-        const bool use_rope = hparams.is_swa(il);
 
         // pre-attention norm (weight+1 folded at conversion time)
         cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
@@ -155,10 +153,6 @@ llama_model_muse_glimmer::graph::graph(const llama_model & model, const llm_grap
                 Qcur = qkv.q; Kcur = qkv.k; Vcur = qkv.v;
             }
 
-            // gate = wqkv_gate @ attn_inp (from pre-attn hidden state)
-            ggml_tensor * gate = rmm(L.wqkv_gate, L.wqkv_gate_in, L.wqkv_gate_out, L.rot, attn_inp);
-            cb(gate, "attn_gate_proj", il);
-
             // QK-norm. attn_q_norm weight was synthesized at conversion to broadcast
             // qk_scale_factor across head_dim; attn_k_norm is identity (ones).
             Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
@@ -166,43 +160,40 @@ llama_model_muse_glimmer::graph::graph(const llama_model & model, const llm_grap
             cb(Qcur, "Qcur_normed", il);
             cb(Kcur, "Kcur_normed", il);
 
-            if (use_rope) {
-                Qcur = ggml_rope_ext(
-                        ctx0, Qcur, inp_pos, nullptr,
-                        n_rot, rope_type, n_ctx_orig, freq_base_l, freq_scale_l,
-                        ext_factor, attn_factor, beta_fast, beta_slow);
-                cb(Qcur, "Qcur_rope", il);
+            Qcur = build_rope(Qcur, inp_pos, il);
+            cb(Qcur, "Qcur_rope", il);
 
-                Kcur = ggml_rope_ext(
-                        ctx0, Kcur, inp_pos, nullptr,
-                        n_rot, rope_type, n_ctx_orig, freq_base_l, freq_scale_l,
-                        ext_factor, attn_factor, beta_fast, beta_slow);
-                cb(Kcur, "Kcur_rope", il);
-            }
+            Kcur = build_rope(Kcur, inp_pos, il);
+            cb(Kcur, "Kcur_rope", il);
 
             // SDPA. wo is deferred; the gate goes between attn_out and o_proj.
             cur = build_attn(inp_attn,
-                    NULL, NULL, NULL,
+                    NULL, NULL,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
             cb(cur, "attn_out", il);
+
+            if (il == n_layer - 1 && inp_out_ids) {
+                cur      = ggml_get_rows(ctx0, cur,      inp_out_ids);
+                attn_inp = ggml_get_rows(ctx0, attn_inp, inp_out_ids);
+                inpSA    = ggml_get_rows(ctx0, inpSA,    inp_out_ids);
+            }
+
+            // gate = wqkv_gate @ attn_inp (from pre-attn hidden state)
+            ggml_tensor * gate = rmm(L.wqkv_gate, L.wqkv_gate_in, L.wqkv_gate_out, L.rot, attn_inp);
+            cb(gate, "attn_gate_proj", il);
 
             gate = ggml_sigmoid(ctx0, gate);
             cb(gate, "attn_gate_sig", il);
             cur = ggml_mul(ctx0, cur, gate);
             cb(cur, "attn_gated", il);
 
-            cur = rmm(L.wo, L.wo_in, L.wo_out, L.rot, cur, L.wo_s);
+            cur = rmm(L.wo, L.wo_in, L.wo_out, L.rot, cur);
             cb(cur, "attn_o_proj", il);
         }
 
         cur = ggml_rms_norm(ctx0, cur, post_norm_eps);
         cur = ggml_mul(ctx0, cur, model.layers[il].attn_post_norm);
         cb(cur, "attn_post_norm", il);
-
-        if (il == n_layer - 1 && inp_out_ids) {
-            cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
-            inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
-        }
 
         ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
         cb(ffn_inp, "ffn_inp", il);
@@ -220,9 +211,9 @@ llama_model_muse_glimmer::graph::graph(const llama_model & model, const llm_grap
             cur = rmm(L.ffn_down, L.ffn_down_in, L.ffn_down_out, L.rot, cur);
         } else {
             cur = build_ffn(cur,
-                    model.layers[il].ffn_up,   NULL, NULL,
-                    model.layers[il].ffn_gate, NULL, NULL,
-                    model.layers[il].ffn_down, NULL, NULL,
+                    model.layers[il].ffn_up,   NULL,
+                    model.layers[il].ffn_gate, NULL,
+                    model.layers[il].ffn_down, NULL,
                     NULL,
                     LLM_FFN_SILU, LLM_FFN_PAR, il);
         }
@@ -247,7 +238,7 @@ llama_model_muse_glimmer::graph::graph(const llama_model & model, const llm_grap
     res->t_embd = cur;
 
     // lm_head, followed by output multiplier
-    cur = rmm(model.output, model.output_in, nullptr, model.output_rot, cur, model.output_s);
+    cur = rmm(model.output, model.output_in, nullptr, model.output_rot, cur);
     cur = ggml_scale(ctx0, cur, hparams.f_logit_scale);
 
     // Final logit tanh softcap (from gemma3.cpp).
@@ -262,5 +253,5 @@ llama_model_muse_glimmer::graph::graph(const llama_model & model, const llm_grap
 }
 
 std::unique_ptr<llm_graph_context> llama_model_muse_glimmer::build_arch_graph(const llm_graph_params & params) const {
-    return std::make_unique<graph>(*this, params);
+    return std::make_unique<graph>(params);
 }
