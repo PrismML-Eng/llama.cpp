@@ -15,7 +15,10 @@
 #define N_MM_SIMD_GROUP_Y 2
 
 #define N_ARGMAX_NPART_MAX 256
+#define N_SHORT_ROW_NCOLS 8
 #define N_ARGMAX_CHUNK 4096
+
+#define N_SG_CONV_2D 4
 
 // kernel parameters for mat-vec threadgroups
 //
@@ -63,6 +66,12 @@
 
 #define N_R0_MXFP4 2
 #define N_SG_MXFP4 2
+
+#define N_R0_NVFP4 2
+#define N_SG_NVFP4 2
+
+#define N_R0_F8_E4M3 2
+#define N_SG_F8_E4M3 4
 
 #define N_R0_Q2_K 4
 #define N_SG_Q2_K 2
@@ -113,8 +122,17 @@
 #define N_R0_IQ4_XS 2
 #define N_SG_IQ4_XS 2
 
+#define N_R0_ID_Q4_K   4
+#define N_R0_ID_Q5_K   4
+#define N_R0_ID_Q6_K   4
+#define N_R0_ID_IQ4_XS 4
+#define N_R0_ID_SHORT_MAX 1024
+
 #define N_R0_TQ2_0 4
 #define N_SG_TQ2_0 2
+
+#define N_R0_TQ1_0 4
+#define N_SG_TQ1_0 2
 
 // function constants offsets
 #define FC_FLASH_ATTN_EXT_PAD          100
@@ -136,6 +154,7 @@
 #define FC_GATED_DELTA_NET             1600
 #define FC_GATED_DELTA_NET_WRITE_ROWS  (FC_GATED_DELTA_NET + 4)
 #define FC_GATED_DELTA_NET_RAW_GATES   (FC_GATED_DELTA_NET + 5)
+#define FC_GATED_DELTA_NET_REPLAY      (FC_GATED_DELTA_NET + 6)
 #define FC_NORM                        1700
 #define FC_TOPK_MOE                    1800
 #define FC_MOE_REDUCE                  1900
@@ -144,6 +163,8 @@
 #define FC_FLASH_ATTN_EXT_TENSOR       2200
 #define FC_LIGHTNING_INDEXER           2200
 #define FC_MUL_MV_MMA                  2300
+#define FC_TOP_K_MASK                  2400
+#define FC_GROUP_NORM                  2500
 
 // op-specific constants
 #define OP_FLASH_ATTN_EXT_NQPSG 8
@@ -202,6 +223,8 @@
 #define OP_SSM_SCAN_SSD_CS  64 // Metal-specific; Chunk Size; 64 is largest multiple of 8 (simdgroup tile) fitting into 32 KiB Metal threadgroup mem limit (~26.75 KiB shared mem; see smem layout comment in kernel_ssm_scan_ssd_mma_f32)
 #define OP_SSM_SCAN_SSD_HD  64 // Metal-specific; Head Dim the MMA kernel is specialized for (Mamba-2); use_mma gates on d_inner == this
 #define OP_SSM_SCAN_SSD_NSG 4  // Metal-specific; Number of SimdGroups per threadgroup; NSG*32 == threads dispatched per threadgroup
+
+#define OP_IM2COL_FLAT_CHW_MAX 64
 
 // kernel argument structs
 //
@@ -303,6 +326,20 @@ typedef struct {
 } ggml_metal_kargs_add_id;
 
 typedef struct {
+    int64_t  ne0;
+    int64_t  ne2;
+    uint64_t nb1;
+    uint64_t nb2;
+    uint64_t nb3;
+    uint64_t s_nb0;
+    uint64_t s_nb1;
+    uint64_t ids_nb0;
+    uint64_t ids_nb1;
+    int32_t  use_ids;
+    int32_t  has_ids;
+} ggml_metal_kargs_mul_mat_scale;
+
+typedef struct {
     int32_t  ne00;
     int32_t  ne01;
     int32_t  ne02;
@@ -402,6 +439,19 @@ typedef struct {
     uint64_t nb3;
     int32_t  nblocks;
 } ggml_metal_kargs_flash_attn_ext_kv_f16;
+
+// gather the K/V cache rows referenced by the kv_rows lists into contiguous F16 buffers
+typedef struct {
+    int32_t  ne11;      // number of rows per list (n_kv_rows)
+    int32_t  ne_12_2;   // number of K/V heads
+    int32_t  ne10;      // DK
+    int32_t  ne20;      // DV, set to 0 to skip gathering V (V is a view of K)
+    uint64_t v_off;     // byte offset of the gathered V region in dst
+    uint64_t nb11;      // K source strides (ne13 = 1: the cache is shared by all streams)
+    uint64_t nb12;
+    uint64_t nb21;      // V source strides (ne23 = 1)
+    uint64_t nb22;
+} ggml_metal_kargs_flash_attn_ext_rows;
 
 typedef struct {
     int32_t  ne11;
@@ -697,6 +747,10 @@ typedef struct {
     uint64_t nb00;
     uint64_t nb01;
     uint64_t nb02;
+    uint64_t nb03;
+    uint64_t nb1;
+    uint64_t nb2;
+    uint64_t nb3;
     int32_t  ngrp;
     float    eps;
 } ggml_metal_kargs_group_norm;
@@ -767,7 +821,13 @@ typedef struct {
     int32_t  p1;
     int32_t  d0;
     int32_t  d1;
+    int32_t  nk;    // reduction length per split
 } ggml_metal_kargs_conv_2d;
+
+typedef struct {
+    int32_t  ne;     // output elements
+    int32_t  nsplit;
+} ggml_metal_kargs_conv_2d_reduce;
 
 typedef struct {
     uint64_t nb00;  // kernel strides
@@ -798,11 +858,21 @@ typedef struct {
 } ggml_metal_kargs_conv_2d_dw;
 
 typedef struct {
+    uint32_t d;
+    uint32_t mp;
+    uint32_t sh1;
+    uint32_t sh2;
+} ggml_metal_fastdiv;
+
+typedef struct {
     uint64_t  ofs0;
     uint64_t  ofs1;
     int32_t  IW;
     int32_t  IH;
+    int32_t  OW;
+    int32_t  OH;
     int32_t  CHW;
+    int32_t  chunk;
     int32_t  s0;
     int32_t  s1;
     int32_t  p0;
@@ -810,9 +880,11 @@ typedef struct {
     int32_t  d0;
     int32_t  d1;
     int32_t  N;
-    int32_t  KH;
-    int32_t  KW;
-    int32_t  KHW; // KH * KW, pre-computed on CPU to save GPU resources
+    ggml_metal_fastdiv fd_CHW;
+    ggml_metal_fastdiv fd_KHW;
+    ggml_metal_fastdiv fd_KW;
+    ggml_metal_fastdiv fd_OW;
+    ggml_metal_fastdiv fd_OH;
 } ggml_metal_kargs_im2col;
 
 typedef struct {
@@ -968,6 +1040,15 @@ typedef struct {
 } ggml_metal_kargs_ssm_conv;
 
 typedef struct {
+    int32_t  nr;    // channels
+    uint64_t nbs0;  // state: time stride
+    uint64_t nbs1;  // state: channel stride
+    uint64_t nbx1;  // x: channel stride
+    uint64_t nbw1;  // conv weight: channel stride
+    uint64_t nb0;   // output: channel stride
+} ggml_metal_kargs_ssm_conv_fold;
+
+typedef struct {
     int64_t  d_state;
     int64_t  d_inner;
     int64_t  n_head;
@@ -1041,6 +1122,17 @@ typedef struct {
     uint64_t nb2;
     uint64_t nb3;
     uint64_t nb_out; // 0 => snapshots are appended after the attn scores (unfused)
+    int32_t  n_pend; // replay: pending tokens per seq in pend_k, pend_v and pend_gb
+    int32_t  keep;   // replay: write the state after the replay, not the final one
+    uint64_t nb61;   // pend_k
+    uint64_t nb62;
+    uint64_t nb63;
+    uint64_t nb71;   // pend_v
+    uint64_t nb72;
+    uint64_t nb73;
+    uint64_t nb81;   // pend_gb
+    uint64_t nb82;
+    uint64_t nb83;
 } ggml_metal_kargs_gated_delta_net;
 
 typedef struct {
@@ -1306,6 +1398,7 @@ typedef struct {
     uint64_t nb01;      // logits row stride
     uint64_t nb1_ids;   // ids row stride
     float    clamp;
+    float    bias;
     float    scale;
 } ggml_metal_kargs_topk_moe;
 
@@ -1318,6 +1411,13 @@ typedef struct {
     int32_t nrows;
     int32_t n_blk; // sign rows per activation row (K / N); 0 = no sign flip fused in
 } ggml_metal_kargs_fwht;
+
+typedef struct {
+    int32_t n4;    // row length / 4
+    int32_t n;     // row length
+    int32_t n_blk; // row length / 1024
+    float   eps;
+} ggml_metal_kargs_add_norm_fwht;
 
 typedef struct {
     int64_t  ne0;
@@ -1345,6 +1445,38 @@ typedef struct {
     uint64_t nbm1;
     uint64_t nbm3;
 } ggml_metal_kargs_lightning_indexer;
+
+typedef struct {
+    int32_t  n_kv;
+    int32_t  m1;
+    int32_t  m2;
+    int32_t  m3;
+    int32_t  n_top;
+    int32_t  n_pick;
+    int32_t  n_blk;
+    int32_t  n_extra;
+    int64_t  n_elems;
+    uint64_t nb1;
+    uint64_t nb2;
+    uint64_t nb3;
+    uint64_t nbm1;
+    uint64_t nbm2;
+    uint64_t nbm3;
+    uint64_t nbk0;
+    uint64_t nbk1;
+    uint64_t nbk2;
+    uint64_t nbk3;
+    uint64_t nbs0;
+    uint64_t nbs1;
+    uint64_t nbs2;
+    uint64_t nbs3;
+    uint64_t nbb0;
+    uint64_t nbb1;
+    uint64_t nbe0;
+    uint64_t nbe1;
+    uint64_t nbe2;
+    uint64_t nbe3;
+} ggml_metal_kargs_top_k_mask;
 
 typedef struct {
     int32_t  n_tokens;

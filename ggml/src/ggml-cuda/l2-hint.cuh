@@ -9,3 +9,6 @@ struct ggml_cuda_l2_hint_t {
     size_t       bytes = 0;
 };
 extern thread_local ggml_cuda_l2_hint_t g_ggml_cuda_l2_hint;
+
+// Optional fused out_scale pointer for PTQ1_G mat-vec (same thread-local pattern as g_ggml_cuda_l2_hint).
+extern thread_local const float * g_ggml_cuda_ptq1_g_out_scale;

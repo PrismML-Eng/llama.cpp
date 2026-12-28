@@ -3,7 +3,7 @@
 constant bool FC_ssm_conv_silu [[function_constant(FC_SSM_CONV + 1)]];
 constant int  FC_ssm_conv_nc    [[function_constant(FC_SSM_CONV + 2)]];
 
-// ref: ggml.c:ggml_compute_forward_ssm_conv_f32
+// ref: ggml-cpu/ops.cpp:ggml_compute_forward_ssm_conv
 kernel void kernel_ssm_conv_f32_f32(
         constant ggml_metal_kargs_ssm_conv & args,
         device const  void * src0,
@@ -504,4 +504,33 @@ kernel void kernel_ssm_scan_ssd_mma_f32(
         // All state tiles must be visible before the next chunk consumes s_buff as S_prev.
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
     }
+}
+
+// CONCAT(state, x) + CPY(new state) + SSM_CONV (+SILU), 1 token, d_conv = 4. Same float4 dot as kernel_ssm_conv_f32_f32_4.
+kernel void kernel_ssm_conv_fold4(
+        constant ggml_metal_kargs_ssm_conv_fold & args,
+        device const char  * state,
+        device const char  * x,
+        device const char  * w,
+        device       char  * dst,
+        device       float * state_out,
+        uint tid[[thread_position_in_grid]]) {
+    if ((int) tid >= args.nr) {
+        return;
+    }
+    device const char * s = state + tid*args.nbs1;
+    const float4 win = float4(*(device const float *) (s),
+                              *(device const float *) (s + args.nbs0),
+                              *(device const float *) (s + 2*args.nbs0),
+                              *(device const float *) (x + tid*args.nbx1));
+    const float4 c = *(device const float4 *) (w + tid*args.nbw1);
+
+    float sumf = 0.0f;
+    sumf += dot(win, c);
+
+    *(device float *) (dst + tid*args.nb0) = FC_ssm_conv_silu ? sumf/(1.0f + exp(-sumf)) : sumf;
+
+    state_out[3*tid + 0] = win.y;
+    state_out[3*tid + 1] = win.z;
+    state_out[3*tid + 2] = win.w;
 }

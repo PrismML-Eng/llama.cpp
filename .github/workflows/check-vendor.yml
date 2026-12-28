@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   check-vendor:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-26.04
 
     steps:
       - name: Checkout
