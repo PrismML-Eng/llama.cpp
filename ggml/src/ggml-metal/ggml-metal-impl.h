@@ -1040,6 +1040,11 @@ typedef struct {
 } ggml_metal_kargs_ssm_conv;
 
 typedef struct {
+    int32_t  n_ch;
+    uint64_t nb11; // conv kernel: channel stride
+} ggml_metal_kargs_ssm_conv_gather;
+
+typedef struct {
     int32_t  nr;    // channels
     uint64_t nbs0;  // state: time stride
     uint64_t nbs1;  // state: channel stride

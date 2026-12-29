@@ -890,6 +890,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_fold4(g
     return res;
 }
 
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_gather(ggml_metal_library_t lib) {
+    const char * name = "kernel_ssm_conv_gather4_silu";
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_rows(ggml_metal_library_t lib, int32_t nc, bool use_silu) {
     const char * base = "kernel_ssm_conv_f32_f32_4_rows";
     char name[256];
