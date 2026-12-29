@@ -447,6 +447,7 @@ extern "C" {
         GGML_OP_SIGMOID_BACK,
 
         GGML_OP_GATED_DELTA_NET_REPLAY, // ARC-LAB: appended last so the upstream op numbers do not move
+        GGML_OP_GATED_DELTA_NET_TREE,
 
         GGML_OP_COUNT,
     };
@@ -2598,6 +2599,31 @@ extern "C" {
             struct ggml_tensor  * rec,
             struct ggml_tensor  * ctrl,
             int                   K);
+
+    // gated delta net over a tree of tokens instead of a chain (scalar gate, one sequence): a token continues from the
+    // state after its parent, so it is computed as if its root-to-token path were decoded alone as a chain
+    //   q, k, v, g, beta : as ggml_gated_delta_net with n_seqs == 1, the tokens are the nodes of the tree
+    //   states, rows     : as ggml_gated_delta_net_rows, the state before the root is row rows[0]
+    //   walk             : I32 [3 * n_walk], the nodes in an order that visits parents first, and where the state of
+    //                      each comes from. For step j:
+    //                        walk[j]            node to compute (-1 ends the walk)
+    //                        walk[n_walk + j]   level to load the state from first (-1 = continue from step j - 1)
+    //                        walk[2*n_walk + j] level to save the state to afterwards (-1 = none)
+    //                      with levels 0 .. GGML_GDN_TREE_MAX_LEVELS - 1
+    // output: the attention scores of the visited nodes [S_v, H_v, n_tokens], followed when state_out is set by the
+    // state after the last step [S_v, S_v, H_v]
+    #define GGML_GDN_TREE_MAX_LEVELS 16
+    GGML_API struct ggml_tensor * ggml_gated_delta_net_tree(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * q,
+            struct ggml_tensor  * k,
+            struct ggml_tensor  * v,
+            struct ggml_tensor  * g,
+            struct ggml_tensor  * beta,
+            struct ggml_tensor  * states,
+            struct ggml_tensor  * rows,
+            struct ggml_tensor  * walk,
+            bool                  state_out);
 
     // DSA lightning indexer
     //
