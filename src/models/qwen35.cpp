@@ -549,7 +549,10 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
     const int64_t conv_kernel_size = conv_kernel->ne[0];
     const int64_t conv_channels    = d_inner + 2 * hparams.ssm_n_group * hparams.ssm_d_state;
 
-    ggml_tensor * conv_input = build_conv_state(inp, conv_states_all, qkv_mixed, conv_kernel_size, conv_channels, il);
+    // tree check (llama-tree.h): the tokens are a tree, nothing is written to the recurrent memory
+    ggml_tensor * conv_input = tree
+        ? build_tree_conv_input(inp, conv_states_all, qkv_mixed, conv_kernel_size, conv_channels, il)
+        : build_conv_state(inp, conv_states_all, qkv_mixed, conv_kernel_size, conv_channels, il);
 
     // Read per-seq live state directly from the cache inside the
     // fused GDN op (rows mode) instead of a gather per layer.
@@ -570,8 +573,10 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
     const bool gdn_state_rows =
         gdn_state_rows_env && gdn_state_rows_dev_ok && gdn_state_rows_safe && gdn_state_rows_path && !gdn_rpl;
 
-    ggml_tensor * state;
-    if (gdn_rpl) {
+    ggml_tensor * state = nullptr;
+    if (tree) {
+        // read from the cache by build_tree_recurrent_attn
+    } else if (gdn_rpl) {
         state = build_rs(ssm_states_all, inp->s_rpl_main, inp->s_rpl_extra, hparams.n_embd_s(), n_seqs,
                 mctx_cur->get_n_rs(), mctx_cur->get_head(), mctx_cur->get_size(), mctx_cur->get_rs_z());
         state = ggml_reshape_4d(ctx0, state, head_v_dim, head_v_dim, num_v_heads, n_seqs);
@@ -648,8 +653,10 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
     cb(k_conv, "k_conv_predelta", il);
     cb(v_conv, "v_conv_predelta", il);
 
-    ggml_tensor * output = build_recurrent_attn(inp, ssm_states_all, q_conv, k_conv, v_conv, gate, beta, state, il,
-            gdn_state_rows ? inp->s_copy_main : nullptr);
+    ggml_tensor * output = tree
+        ? build_tree_recurrent_attn(inp, ssm_states_all, q_conv, k_conv, v_conv, gate, beta, il)
+        : build_recurrent_attn(inp, ssm_states_all, q_conv, k_conv, v_conv, gate, beta, state, il,
+                gdn_state_rows ? inp->s_copy_main : nullptr);
 
     // z: [head_dim, n_heads, n_tokens, n_seqs] -> [n_heads * n_tokens * n_seqs, head_dim]
     ggml_tensor * z_2d = ggml_view_4d(ctx0, z, head_v_dim, num_v_heads, n_seq_tokens, n_seqs,

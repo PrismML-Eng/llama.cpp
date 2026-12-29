@@ -25,6 +25,8 @@
 #endif
 
 #include <algorithm>
+#include <numeric>
+#include <queue>
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
@@ -321,6 +323,10 @@ struct common_speculative_impl {
     virtual void draft(common_speculative_draft_params_vec & dparams) = 0;
 
     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
+
+    // see common_speculative_tree / common_speculative_tree_process
+    virtual std::vector<int32_t> tree(llama_seq_id /*seq_id*/) const { return {}; }
+    virtual bool tree_process(llama_seq_id /*seq_id*/, const std::vector<int32_t> & /*rows*/, llama_pos /*pos0*/) { return false; }
 
     // (optional) serialize/restore per-seq internal state (e.g. eagle3's deferred boundary).
     virtual bool get_state(llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) const { return false; }
@@ -2052,6 +2058,48 @@ public:
         backend_chains.clear();
     }
 
+    // like process(), for the given rows of the target batch
+    bool tree_process(llama_seq_id seq_id, const std::vector<int32_t> & rows, llama_pos pos0) override {
+        auto * ctx_tgt = this->params.ctx_tgt;
+        auto * ctx_dft = this->params.ctx_dft;
+
+        if (!llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, pos0, -1)) {
+            return false;
+        }
+
+        if (use_dev_features) {
+            batch_inject.clear();
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const llama_pos p = pos0 + i;
+                const llama_pos pos_arr[4] = { p, p, p, 0 };
+                batch_inject.add_embd_row(rows[i], pos_arr, seq_id, false);
+            }
+            return llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch_inject.get()) == 0;
+        }
+
+        features_buf.resize(rows.size() * n_embd_enc);
+        for (uint32_t k = 0; k < target_layer_ids_n; ++k) {
+            const float * layer = llama_get_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[k]);
+            if (!layer) {
+                LOG_ERR("%s: DFlash target layer %d input not extracted\n", __func__, target_layer_ids[k]);
+                return false;
+            }
+            for (size_t i = 0; i < rows.size(); ++i) {
+                float       * dst = features_buf.data() + i * n_embd_enc + k * (size_t) n_embd_tgt;
+                const float * src = layer + (size_t) rows[i] * n_embd_tgt;
+                std::memcpy(dst, src, (size_t) n_embd_tgt * sizeof(float));
+            }
+        }
+
+        batch_inject.clear();
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const llama_pos p = pos0 + i;
+            const llama_pos pos_arr[4] = { p, p, p, 0 };
+            batch_inject.add_embd({ features_buf.data() + i * n_embd_enc, 1, (size_t) n_embd_enc }, pos_arr, seq_id, false);
+        }
+        return llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch_inject.get()) == 0;
+    }
+
     void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
         if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
             return;
@@ -2563,6 +2611,89 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
     // LLAMA_DFLASH2_BEAM_WIDTH=2..4: beam search over the selector lattice instead of the greedy walk
     int32_t selector_beam_width = 1;
 
+    // tree check: verify the most likely prefixes of the block as a tree instead of the single most likely chain
+    int32_t              tree_rows = 0; // rows of the tree with the last sampled token, 0 = draft a chain
+    std::vector<int32_t> tree_parent;   // of the last draft, see common_speculative_tree
+
+    // The lattice row of block position d + 1 holds the top-k candidate ids, then a k x k score table whose row p scores
+    // the candidates that follow candidate p of the position before (the first position uses row 0, as the chain draft
+    // does). Best-first over the summed log-probabilities: take the best prefix, then offer its first child and its
+    // next sibling.
+    void tree_draft(const float * lattice, int32_t beg, int32_t n_block_tokens, llama_tokens & result) {
+        const int32_t top_k = selector_top_k;
+        const int32_t depth = n_block_tokens - 1;
+        if (depth < 1) {
+            return;
+        }
+
+        // candidates after candidate `prev` at depth d, as (candidate, log-probability), most likely first
+        typedef std::vector<std::pair<int32_t, float>> cand_list;
+        std::vector<std::vector<cand_list>> cands(depth, std::vector<cand_list>(top_k));
+        auto get_cands = [&](int32_t d, int32_t prev) -> const cand_list & {
+            cand_list & list = cands[d][prev];
+            if (list.empty()) {
+                const float * scores = lattice + (size_t) (beg + 1 + d) * n_embd_dec + top_k + (size_t) prev * top_k;
+                const float   max    = *std::max_element(scores, scores + top_k);
+                double sum = 0.0;
+                for (int32_t k = 0; k < top_k; ++k) {
+                    sum += std::exp((double) scores[k] - max);
+                }
+                for (int32_t k = 0; k < top_k; ++k) {
+                    list.emplace_back(k, scores[k] - max - (float) std::log(sum));
+                }
+                std::stable_sort(list.begin(), list.end(), [](const auto & a, const auto & b) { return a.second > b.second; });
+            }
+            return list;
+        };
+
+        // a prefix to add: its node hangs under `parent` at depth d (1 = under the root) and holds the candidate of
+        // rank r among those that follow candidate `prev`
+        struct entry {
+            float   score;
+            int32_t parent, d, prev, r;
+            bool operator<(const entry & other) const { return score < other.score; }
+        };
+        std::priority_queue<entry> queue;
+        queue.push({ get_cands(0, 0)[0].second, 0, 1, 0, 0 });
+
+        // nodes in the order they are taken, the root first
+        std::vector<llama_token> tokens = { 0 };
+        std::vector<int32_t>     parents = { -1 }, depths = { 0 };
+        while (!queue.empty() && (int32_t) tokens.size() < tree_rows) {
+            const entry e = queue.top();
+            queue.pop();
+            const cand_list & list = get_cands(e.d - 1, e.prev);
+            const int32_t     k    = list[e.r].first;
+            const int32_t     node = tokens.size();
+            tokens.push_back((llama_token) lattice[(size_t) (beg + e.d) * n_embd_dec + k]);
+            parents.push_back(e.parent);
+            depths.push_back(e.d);
+            if (e.d < depth) {
+                queue.push({ e.score + get_cands(e.d, k)[0].second, node, e.d + 1, k, 0 });
+            }
+            if (e.r + 1 < (int32_t) list.size()) {
+                queue.push({ e.score - list[e.r].second + list[e.r + 1].second, e.parent, e.d, e.prev, e.r + 1 });
+            }
+        }
+
+        // breadth-first order, which keeps a parent before its children
+        std::vector<int32_t> order(tokens.size()), index(tokens.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](int32_t a, int32_t b) { return depths[a] < depths[b]; });
+        for (size_t i = 0; i < order.size(); ++i) {
+            index[order[i]] = i;
+        }
+        tree_parent.assign(1, -1);
+        for (size_t i = 1; i < order.size(); ++i) {
+            result.push_back(tokens[order[i]]);
+            tree_parent.push_back(index[parents[order[i]]]);
+        }
+    }
+
+    std::vector<int32_t> tree(llama_seq_id /*seq_id*/) const override {
+        return tree_parent;
+    }
+
     // probabilistic drafting: one generator per sequence and the seed it was last seeded with (-1: reseed)
     std::vector<std::mt19937> dflash2_rng;
     std::vector<int64_t>      dflash2_seed;
@@ -2575,6 +2706,14 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
             const int width = std::atoi(value);
             if (width >= 2 && width <= 4) {
                 selector_beam_width = width;
+            }
+        }
+        if (this->params.tree_rows > 0) {
+            if (n_seq == 1 && selector_top_k > 0 && selector_beam_width == 1 && llama_tree_supported(this->params.ctx_tgt)) {
+                tree_rows = this->params.tree_rows;
+                LOG_INF("%s: tree check enabled (%d rows)\n", __func__, tree_rows);
+            } else {
+                LOG_WRN("%s: tree check needs a supported hybrid target, one slot and greedy DFlash2 drafting; using chain\n", __func__);
             }
         }
         LOG_INF("%s: - selector_top_k=%d, beam=%d\n", __func__, selector_top_k, selector_beam_width);
@@ -2602,6 +2741,7 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
     void draft(common_speculative_draft_params_vec & dparams) override {
         auto & ctx_dft = params.ctx_dft;
 
+        tree_parent.clear();
         batch.clear();
 
         // build one batch holding every drafting sequence's noise block into a single decode
@@ -2656,6 +2796,15 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
 
             const float * lattice = llama_get_embeddings_nextn(ctx_dft);
             GGML_ASSERT(lattice && "DFlash2 selector produced no lattice");
+
+            if (tree_rows > 0 && !(params.probabilistic && dp.result_q)) {
+                tree_draft(lattice, beg, n_block_tokens, result);
+                if (result.size() < (size_t) params.n_min) {
+                    result.clear();
+                    tree_parent.clear();
+                }
+                continue;
+            }
 
             if (selector_beam_width > 1) {
                 struct beam_path {
@@ -5214,6 +5363,15 @@ void common_speculative_draft(common_speculative * spec) {
             dp.drafting = false;
         }
     }
+}
+
+std::vector<int32_t> common_speculative_tree(common_speculative * spec, llama_seq_id seq_id) {
+    common_speculative_impl * impl = spec->impl_last[seq_id];
+    return impl ? impl->tree(seq_id) : std::vector<int32_t>();
+}
+
+bool common_speculative_tree_process(common_speculative * spec, llama_seq_id seq_id, const std::vector<int32_t> & rows, llama_pos pos0) {
+    return spec->impl_last[seq_id]->tree_process(seq_id, rows, pos0);
 }
 
 void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, uint16_t n_accepted) {

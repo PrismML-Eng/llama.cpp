@@ -788,7 +788,7 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
         const int32_t cell_id = s + min;
         auto & cell = cells[cell_id];
 
-        if (ubatch.n_pos == 1 && cell.pos >= 0 && last_pos != cell.pos + (llama_pos) n_seq_tokens) {
+        if (ubatch.n_pos == 1 && cell.pos >= 0 && last_pos != cell.pos + (llama_pos) n_seq_tokens && !tree_pass) {
             // What should happen when the pos backtracks or skips a value?
             // Clearing the state mid-batch would require special-casing which isn't done.
             LLAMA_LOG_WARN("%s: non-consecutive token position %d after %d for sequence %d with %u new tokens\n",
@@ -1707,4 +1707,13 @@ void llama_memory_recurrent_context::rpl_take(int i, uint32_t n_seq_tokens, int3
     // this ubatch leaves a base state after token n-1-m and records for its last m tokens, in the other bank
     mem->rpl_n[seq]    = std::min(n_seq_tokens - 1, mem->n_rs_seq);
     mem->rpl_bank[seq] = (uint8_t) (bank ^ 1);
+}
+
+int32_t llama_memory_recurrent::tree_commit(llama_seq_id seq_id, llama_pos pos) {
+    const int32_t cell = cells[seq_id].tail;
+    if (cell >= 0) {
+        cells[cell].pos = pos;
+        rs_idx[seq_id]  = 0;
+    }
+    return cell;
 }

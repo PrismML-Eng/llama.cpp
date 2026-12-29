@@ -4530,6 +4530,18 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_P_MIN"));
     add_opt(common_arg(
+        {"--spec-draft-tree"}, "N",
+        string_format("draft-dflash2: verify a tree of N rows of the most likely drafts in one pass instead of a chain; "
+                      "needs a DFlash2 drafter, a hybrid target and a single slot (default: %d, 0 = chain)",
+                      params.speculative.draft.tree_rows),
+        [](common_params & params, int value) {
+            if (value < 0 || value == 1 || value > 64) {
+                throw std::invalid_argument("--spec-draft-tree must be 0 or between 2 and 64");
+            }
+            params.speculative.draft.tree_rows = value;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_TREE"));
+    add_opt(common_arg(
         {"--spec-draft-backend-sampling"},
         {"--no-spec-draft-backend-sampling"},
         string_format("offload draft sampling to the backend (default: %s)",

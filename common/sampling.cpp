@@ -1120,6 +1120,37 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     return common_sampler_sample_and_accept_n(gsmpl, ctx, idxs, draft, grammar_first);
 }
 
+std::vector<llama_token> common_sampler_sample_and_accept_tree(struct common_sampler * gsmpl, struct llama_context * ctx,
+        const std::vector<int> & idxs, const llama_tokens & draft, const std::vector<int32_t> & parent,
+        std::vector<int32_t> & path) {
+    GGML_ASSERT(idxs.size() == draft.size() + 1 && parent.size() == idxs.size());
+
+    const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
+
+    std::vector<llama_token> result;
+    path.clear();
+
+    for (int32_t cur = 0; cur >= 0;) {
+        llama_token id = common_sampler_sample(gsmpl, ctx, idxs[cur]);
+
+        int32_t next = -1;
+        for (size_t j = cur + 1; j < parent.size() && !llama_vocab_is_eog(vocab, id); ++j) {
+            if (parent[j] == cur && draft[j - 1] == id) {
+                next = (int32_t) j;
+                break;
+            }
+        }
+
+        common_sampler_accept(gsmpl, id, true);
+
+        result.push_back(id);
+        path.push_back(cur);
+        cur = next;
+    }
+
+    return result;
+}
+
 uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl) {
     return llama_sampler_get_seed(gsmpl->chain);
 }

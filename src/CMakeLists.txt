@@ -39,6 +39,7 @@ set(LLAMA_CORE_SOURCES
     llama-model.cpp
     llama-quant.cpp
     llama-sampler.cpp
+    llama-tree.cpp
     llama-vocab.cpp
     llama-vocab-regex.cpp
     unicode-data.cpp

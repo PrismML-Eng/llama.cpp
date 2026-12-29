@@ -69,6 +69,28 @@ struct llm_build_delta_net_base : public llm_graph_context {
             int64_t              n_seqs,
             int                  il);
 
+    // tree check (llama-tree.h): the conv input and the delta-net attention when the ubatch is a tree of tokens
+    // both read the state of the sequence and write nothing back
+    // returns conv_input: (kernel_size, channels, n_nodes), each node a sequence of one token after its own history
+    ggml_tensor * build_tree_conv_input(
+            llm_graph_input_rs * inp,
+            ggml_tensor *        conv_states_all,
+            ggml_tensor *        qkv_mixed,
+            int64_t              conv_kernel_size,
+            int64_t              conv_channels,
+            int                  il);
+
+    // returns output: (head_v_dim, num_v_heads, n_nodes, 1)
+    ggml_tensor * build_tree_recurrent_attn(
+            llm_graph_input_rs * inp,
+            ggml_tensor *        ssm_states_all,
+            ggml_tensor *        q,
+            ggml_tensor *        k,
+            ggml_tensor *        v,
+            ggml_tensor *        g,
+            ggml_tensor *        b,
+            int                  il);
+
     // run delta-net attention and write the new recurrent state(s) back to ssm_states_all
     // s: (head_v_dim, head_v_dim, num_v_heads, n_seqs); returns output: (head_v_dim, num_v_heads, n_seq_tokens, n_seqs)
     //

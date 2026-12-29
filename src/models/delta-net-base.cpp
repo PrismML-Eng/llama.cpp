@@ -1,4 +1,5 @@
 #include "models.h"
+#include "llama-tree.h"
 
 #include "llama-impl.h"
 #include "llama-memory-recurrent.h"
@@ -500,6 +501,71 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
         (size_t) kv_head * row_size);
 
     ggml_build_forward_expand(gf, ggml_cpy(ctx0, src, dst));
+
+    return output;
+}
+
+// the commit reads these after the decode, so their memory must not be reused
+static void tree_keep(ggml_tensor * t) {
+    ggml_set_output(t);
+    if (t->view_src) {
+        ggml_set_output(t->view_src);
+    }
+}
+
+ggml_tensor * llm_build_delta_net_base::build_tree_conv_input(
+        llm_graph_input_rs * inp,
+        ggml_tensor *        conv_states_all,
+        ggml_tensor *        qkv_mixed,
+        int64_t              conv_kernel_size,
+        int64_t              conv_channels,
+        int                  il) {
+    const int64_t n = tree->n;
+
+    ggml_tensor * state = ggml_reshape_2d(ctx0, conv_states_all, hparams.n_embd_r(), conv_states_all->ne[1]);
+    state = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, state, inp->s_copy_main), conv_kernel_size - 1, conv_channels);
+
+    // time steps as rows: those of the stored state, then one per node
+    ggml_tensor * steps = ggml_concat(ctx0, ggml_transpose(ctx0, state), ggml_reshape_2d(ctx0, qkv_mixed, conv_channels, n), 1);
+    cb(steps, "tree_conv_steps", il);
+    tree_keep(steps);
+
+    if (tree->layers.size() <= (size_t) il) {
+        tree->layers.resize(il + 1);
+    }
+    tree->layers[il].conv = steps;
+
+    ggml_tensor * conv_input = ggml_get_rows(ctx0, steps, tree->inp_win);
+    conv_input = ggml_reshape_3d(ctx0, conv_input, conv_channels, conv_kernel_size, n);
+    conv_input = ggml_cont(ctx0, ggml_permute(ctx0, conv_input, 1, 0, 2, 3));
+    cb(conv_input, "tree_conv_input", il);
+
+    return conv_input;
+}
+
+ggml_tensor * llm_build_delta_net_base::build_tree_recurrent_attn(
+        llm_graph_input_rs * inp,
+        ggml_tensor *        ssm_states_all,
+        ggml_tensor *        q,
+        ggml_tensor *        k,
+        ggml_tensor *        v,
+        ggml_tensor *        g,
+        ggml_tensor *        b,
+        int                  il) {
+    for (ggml_tensor * t : { q, k, v, g, b }) {
+        tree_keep(t);
+    }
+    auto & layer = tree->layers[il];
+    layer.q = q;
+    layer.k = k;
+    layer.v = v;
+    layer.g = g;
+    layer.b = b;
+
+    ggml_tensor * states = ggml_reshape_2d(ctx0, ssm_states_all, hparams.n_embd_s(), ssm_states_all->ne[1]);
+    ggml_tensor * output = ggml_gated_delta_net_tree(ctx0, q, k, v, g, b, states, inp->s_copy_main, tree->inp_walk, false);
+    output = ggml_reshape_4d(ctx0, output, v->ne[0], v->ne[1], v->ne[2], 1);
+    cb(output, "attn_output", il);
 
     return output;
 }

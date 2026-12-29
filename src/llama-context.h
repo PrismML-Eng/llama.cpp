@@ -199,6 +199,13 @@ struct llama_context {
     int encode(const llama_batch & batch_inp);
     int decode(const llama_batch & batch_inp);
 
+    // tree check (llama-tree.h), see llama-ext.h
+    ggml_backend_t tree_backend() const;
+    bool tree_supported() const;
+    bool tree_set(const int32_t * parent, int32_t n);
+    void tree_cancel();
+    bool tree_commit(llama_seq_id seq_id, const int32_t * path, int32_t n_path);
+
     //
     // state save/load
     //
@@ -633,4 +640,6 @@ private:
     mutable int32_t n_eval   = 0; // number of eval calls
 
     mutable int32_t n_reused = 0; // number of times the previous graph was reused
+
+    std::unique_ptr<struct llama_tree> tree; // created by the first tree_set
 };
