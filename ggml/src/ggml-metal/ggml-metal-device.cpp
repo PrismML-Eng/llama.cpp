@@ -1339,6 +1339,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
 
     const bool prec_f32 = ggml_prec_get_src(op, 1) == GGML_PREC_F32 && tsrc1 == GGML_TYPE_F32;
 
+    const char * direct_env     = getenv("GGML_METAL_Q2_DIRECT_MAX");
+    const char * direct_min_env = getenv("GGML_METAL_Q2_DIRECT_MIN");
+    const int    direct_min     = direct_min_env ? atoi(direct_min_env) : 8;
+    const bool   direct_q2      = ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->has_tensor_direct &&
+                                  direct_env && op->ne[1] >= direct_min && op->ne[1] <= atoi(direct_env) &&
+                                  (tsrc0 == GGML_TYPE_Q2_0 || tsrc0 == GGML_TYPE_PQ2_0) &&
+                                  (tsrc1 == GGML_TYPE_F32 || tsrc1 == GGML_TYPE_F16);
+
     const bool bc_out = has_tensor
         ? (op->ne[0] % NRA != 0 || op->ne[1] % NRB != 0)
         : (op->ne[0] % 64  != 0 || op->ne[1] % 32  != 0);
@@ -1363,7 +1371,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
         (tsrc0 == GGML_TYPE_F16 || (tsrc0 == GGML_TYPE_BF16 && props_dev->has_bfloat)) &&
         (op->src[0]->nb[1] % 16 == 0) && ((uintptr_t) op->src[0]->data % 16 == 0);
 
-    if (w64) {
+    if (direct_q2) {
+        snprintf(base, 256, "kernel_mul_mm_direct_%s_%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1));
+    } else if (w64) {
         snprintf(base, 256, "kernel_mul_mm_w64_%s_%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1));
     } else {
         const char * infix = direct ? "_tensor_direct" : (use_tensor ? "_tensor" : "");
@@ -1416,6 +1426,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
     }
 
     res.nsg = N_MM_SIMD_GROUP_X * N_MM_SIMD_GROUP_Y;
+
+    if (direct_q2) {
+        res.nr0  = 32;
+        res.nr1  = 16;
+        res.nsg  = 1;
+        res.smem = 32;
+    }
 
     return res;
 }

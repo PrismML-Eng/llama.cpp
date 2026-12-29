@@ -5,6 +5,7 @@
 
 #include "../ggml/src/ggml-backend-impl.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -969,6 +970,96 @@ static bool test_async_copy(ggml_backend_dev_t dev) {
     return true;
 }
 
+// a graph rebuilt at the same addresses with another weight type of the same size must not reuse what the backend kept of the old graph
+static bool test_graph_src_type_change(ggml_backend_dev_t dev) {
+    const int64_t m = 512, n = 4, k = 256;
+
+    ggml_backend_ptr backend(ggml_backend_dev_init(dev, nullptr));
+    if (!backend) {
+        return false;
+    }
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+    const size_t align = ggml_backend_buft_get_alignment(buft);
+
+    // small integers, exact in F16 and BF16
+    std::vector<float> a(m*k), b(n*k), expected(m*n, 0.0f);
+    for (size_t i = 0; i < a.size(); i++) {
+        a[i] = (float) ((int) (i*7 + i/k*3) % 7 - 3);
+    }
+    for (size_t i = 0; i < b.size(); i++) {
+        b[i] = (float) ((int) (i*5 + i/k) % 5 - 2);
+    }
+    for (int64_t j = 0; j < n; j++) {
+        for (int64_t i = 0; i < m; i++) {
+            for (int64_t l = 0; l < k; l++) {
+                expected[j*m + i] += a[i*k + l]*b[j*k + l];
+            }
+        }
+    }
+
+    std::vector<uint8_t> meta(ggml_tensor_overhead()*8 + ggml_graph_overhead());
+    ggml_backend_buffer_ptr buf;
+
+    for (ggml_type type : { GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_F16 }) {
+        ggml_context_ptr ctx(ggml_init({ meta.size(), meta.data(), true }));
+        ggml_tensor * ta  = ggml_new_tensor_2d(ctx.get(), type, k, m);
+        ggml_tensor * tb  = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, k, n);
+        ggml_tensor * out = ggml_mul_mat(ctx.get(), ta, tb);
+        ggml_cgraph * gf  = ggml_new_graph(ctx.get());
+        ggml_build_forward_expand(gf, out);
+        if (!ggml_backend_supports_op(backend.get(), out)) {
+            printf("%s: not supported\n", __func__);
+            return true;
+        }
+
+        size_t offset = 0;
+        std::vector<size_t> offsets;
+        for (ggml_tensor * t : { ta, tb, out }) {
+            offsets.push_back(offset);
+            offset = align_up(offset + ggml_backend_buft_get_alloc_size(buft, t), align);
+        }
+        if (!buf) {
+            buf.reset(ggml_backend_buft_alloc_buffer(buft, 2*offset));
+            if (!buf) {
+                return false;
+            }
+        }
+        char * base = (char *) ggml_backend_buffer_get_base(buf.get());
+        size_t i_t = 0;
+        for (ggml_tensor * t : { ta, tb, out }) {
+            if (ggml_backend_tensor_alloc(buf.get(), t, base + offsets[i_t++]) != GGML_STATUS_SUCCESS) {
+                return false;
+            }
+        }
+
+        std::vector<uint16_t> data(m*k);
+        if (type == GGML_TYPE_F16) {
+            ggml_fp32_to_fp16_row(a.data(), (ggml_fp16_t *) data.data(), m*k);
+        } else {
+            ggml_fp32_to_bf16_row(a.data(), (ggml_bf16_t *) data.data(), m*k);
+        }
+        ggml_backend_tensor_set(ta, data.data(), 0, ggml_nbytes(ta));
+        ggml_backend_tensor_set(tb, b.data(), 0, ggml_nbytes(tb));
+
+        // the CUDA backend records the graph on the 2nd call and replays it from the 3rd
+        for (int run = 0; run < 4; run++) {
+            std::vector<float> res(m*n, NAN);
+            if (ggml_backend_graph_compute(backend.get(), gf) != GGML_STATUS_SUCCESS) {
+                return false;
+            }
+            ggml_backend_tensor_get(out, res.data(), 0, ggml_nbytes(out));
+            for (size_t i = 0; i < res.size(); i++) {
+                if (!(std::fabs(res[i] - expected[i]) < 0.5f)) {
+                    printf("%s: %s run %d: got %f, expected %f at %zu\n", __func__, ggml_type_name(type), run, res[i], expected[i], i);
+                    return false;
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
 int main() {
     ggml_backend_load_all();
 
@@ -981,7 +1072,8 @@ int main() {
         const char * name = ggml_backend_dev_name(dev);
         ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
 
-        const bool ok = test_buft(buft) && test_tensor_n_large(buft) && test_async_copy(dev);
+        const bool ok = test_buft(buft) && test_tensor_n_large(buft) && test_async_copy(dev) &&
+                        test_graph_src_type_change(dev);
         printf("%s %s\n", name, ok ? "PASSED" : "FAILED");
         if (ok) {
             n_ok++;

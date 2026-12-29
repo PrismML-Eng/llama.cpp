@@ -3008,6 +3008,7 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
         for (int j = 0; j < GGML_MAX_SRC; ++j) {
             if (cgraph->nodes[i]->src[j]) {
                 prop.node_src_data_ptrs[j] = cgraph->nodes[i]->src[j]->data;
+                prop.node_src_type[j]      = cgraph->nodes[i]->src[j]->type;
                 memcpy(prop.node_src_ne[j], cgraph->nodes[i]->src[j]->ne, sizeof(prop.node_src_ne[j]));
                 memcpy(prop.node_src_nb[j], cgraph->nodes[i]->src[j]->nb, sizeof(prop.node_src_nb[j]));
             }
@@ -3449,6 +3450,12 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 
                 prev_i = i;
                 g_ggml_cuda_l2_hint = ggml_cuda_l2_hint_for_node(cgraph, i);
+
+                // not in a concurrent region, where another stream may still read the rows, and not on top of the
+                // gb10 blocks, which come from the same LIFO pool
+                if (!is_concurrent_event_active && gb10_pool_allocations.empty()) {
+                    cuda_ctx->fwht_q8().release_before(i);
+                }
 
                 if (!cuda_ctx->fwht_q8().precomputed.empty() && cuda_ctx->fwht_q8().precomputed.count(node)) {
                     continue; // computed ahead of its position by a look-ahead fusion in ggml_cuda_try_fuse

@@ -330,7 +330,29 @@ struct mmq_args {
     int64_t ntj;
     int J_best; // Tile width in ne11(dense)/ne12(MoE) direction to use for optimal performance.
     ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
+    // PQ2_0 prefill: y was quantized with one scale per 128 values (GGML_CUDA_PQ2_D1), all four D4 fields equal
+    bool d1_y = false;
 };
+
+// GGML_CUDA_PQ2_J128: 0 = off, any other integer = on (any NVIDIA sm_90+ device). Unset: on for Hopper (cc 9.x), where
+// it is validated bit-exact and faster; opt-in on Blackwell/GB10.
+static bool ggml_cuda_pq2_j128_enabled(const int cc) {
+    static const int env = [] {
+        const char * e = getenv("GGML_CUDA_PQ2_J128");
+        return e == nullptr ? -1 : (atoi(e) != 0 ? 1 : 0);
+    }();
+    return env >= 0 ? env == 1 : cc >= GGML_CUDA_CC_HOPPER && cc < 1000;
+}
+
+// GGML_CUDA_PQ2_D1=1 (opt-in, not bit-exact, needs the J=128 kernel): PQ2_0 activations with ne11 >= 128 are quantized
+// with one scale per 128 values instead of one per 32, and the J=128 kernel scales each 128-value block once.
+static bool ggml_cuda_pq2_d1_enabled(const int cc) {
+    static const bool enabled = [] {
+        const char * e = getenv("GGML_CUDA_PQ2_D1");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return enabled && ggml_cuda_pq2_j128_enabled(cc);
+}
 
 static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
     const size_t nbs_ids = config.J*sizeof(int);
