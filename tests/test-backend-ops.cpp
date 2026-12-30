@@ -2732,7 +2732,11 @@ struct test_set_rows : public test_case {
     const float hi_frac; // outlier-aware p_hi for PQ2_0M dst (0.0 = unset -> p2/p98 default)
 
     std::string vars() override {
-        return VARS_TO_STR7(type_src, type_dst, type_idx, ne, nr23, r, v);
+        std::string s = VARS_TO_STR7(type_src, type_dst, type_idx, ne, nr23, r, v);
+        if (type_dst == GGML_TYPE_PQ2_0M && (lo_frac != 0.0f || hi_frac != 0.0f)) {
+            s += ",lo_frac=" + var_to_str(lo_frac) + ",hi_frac=" + var_to_str(hi_frac);
+        }
+        return s;
     }
 
     test_set_rows(ggml_type type_src,
