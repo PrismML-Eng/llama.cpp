@@ -470,8 +470,8 @@ static void print_usage(int /* argc */, char ** argv) {
     printf("  -ub, --ubatch-size <n>                            (default: %s)\n", join(cmd_params_defaults.n_ubatch, ",").c_str());
     printf("  -ctk, --cache-type-k <t>                          (default: %s)\n", join(transform_to_str(cmd_params_defaults.type_k, ggml_type_name), ",").c_str());
     printf("  -ctv, --cache-type-v <t>                          (default: %s)\n", join(transform_to_str(cmd_params_defaults.type_v, ggml_type_name), ",").c_str());
-    printf("  --kv-pq2-lo <f>                                   (default: %s)\n", join(transform_to_str(cmd_params_defaults.kv_pq2_0m_lo, [](float f) { char buf[32]; snprintf(buf, sizeof(buf), "%.2f", f); return std::string(buf); }), ",").c_str());
-    printf("  --kv-pq2-hi <f>                                   (default: %s)\n", join(transform_to_str(cmd_params_defaults.kv_pq2_0m_hi, [](float f) { char buf[32]; snprintf(buf, sizeof(buf), "%.2f", f); return std::string(buf); }), ",").c_str());
+    printf("  --kv-pq2-lo <f>                                   (default: 0.02, or LLAMA_PQ2_0M_LO)\n");
+    printf("  --kv-pq2-hi <f>                                   (default: 0.98, or LLAMA_PQ2_0M_HI)\n");
     printf("  -t, --threads <n>                                 (default: %s)\n", join(cmd_params_defaults.n_threads, ",").c_str());
     printf("  -C, --cpu-mask <hex,hex>                          (default: %s)\n", join(cmd_params_defaults.cpu_mask, ",").c_str());
     printf("  --cpu-strict <0|1>                                (default: %s)\n", join(cmd_params_defaults.cpu_strict, ",").c_str());
@@ -1141,6 +1141,20 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
     }
     if (params.kv_pq2_0m_hi.empty()) {
         params.kv_pq2_0m_hi = cmd_params_defaults.kv_pq2_0m_hi;
+    }
+    // resolve the unset sentinel (-1) the way llama-context does (env var > default),
+    // so the rows carry the range actually used instead of -1
+    for (auto & v : params.kv_pq2_0m_lo) {
+        if (v < 0.0f) {
+            const char * env = getenv("LLAMA_PQ2_0M_LO");
+            v = env ? (float)atof(env) : 0.02f;
+        }
+    }
+    for (auto & v : params.kv_pq2_0m_hi) {
+        if (v < 0.0f) {
+            const char * env = getenv("LLAMA_PQ2_0M_HI");
+            v = env ? (float)atof(env) : 0.98f;
+        }
     }
     if (params.n_gpu_layers.empty()) {
         params.n_gpu_layers = cmd_params_defaults.n_gpu_layers;

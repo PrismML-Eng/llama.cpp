@@ -1,4 +1,5 @@
 #include "common.h"
+#include "ggml-impl.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -661,8 +662,8 @@ struct test_set_rows : public test_case {
         // PQ2_0M dst: pass the outlier-aware quantization range via op params,
         // mirroring llama_kv_cache::set_pq2_0m_range (0.0/0.0 -> p2/p98 default)
         if (type_dst == GGML_TYPE_PQ2_0M && (lo_frac != 0.0f || hi_frac != 0.0f)) {
-            ((float *) out->op_params)[0] = lo_frac;
-            ((float *) out->op_params)[1] = hi_frac;
+            ggml_set_op_params_f32(out, 0, lo_frac);
+            ggml_set_op_params_f32(out, 1, hi_frac);
         }
 
         return out;

@@ -686,6 +686,10 @@ llama_context::llama_context(
             const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
             kv_pq2_0m_hi = hi_env ? (float)atof(hi_env) : 0.98f;
         }
+        if (kv_pq2_0m_lo < 0.0f || kv_pq2_0m_hi < 0.0f || kv_pq2_0m_lo > 1.0f || kv_pq2_0m_hi > 1.0f ||
+                kv_pq2_0m_lo >= kv_pq2_0m_hi) {
+            throw std::invalid_argument("invalid PQ2_0M KV cache range: --kv-pq2-lo/--kv-pq2-hi must be in [0, 1] with lo < hi");
+        }
         for (auto * kv : kvs) {
             kv->set_pq2_0m_range(kv_pq2_0m_lo, kv_pq2_0m_hi);
         }

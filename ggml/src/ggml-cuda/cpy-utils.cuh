@@ -194,8 +194,9 @@ static __device__ void quantize_f32_iq4_nl_block(const float * __restrict__ x, b
 
 // PQ2_0M: outlier-aware (robust) range quantization, matching the CPU reference
 // (quantize_row_pq2_0m_ref) and the Vulkan kernel: the block range [vmin, vmax]
-// is taken from the percentiles [p_lo, p_hi] (default p2/p98, tunable via
-// LLAMA_PQ2_0M_LO / LLAMA_PQ2_0M_HI) instead of the full min/max, so extreme
+// is taken from the percentiles [p_lo, p_hi] (default p2/p98; the KV-cache path
+// passes the range via the dst op params, set from --kv-pq2-lo/--kv-pq2-hi)
+// instead of the full min/max, so extreme
 // values do not dominate the scale d. Values outside [p_lo, p_hi] are clipped
 // to the block boundaries. Dequantization is unchanged: y = m + q * d, with
 // levels {p_lo, p_lo + d, p_lo + 2d, p_hi}.

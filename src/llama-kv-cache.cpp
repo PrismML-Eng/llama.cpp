@@ -1,5 +1,6 @@
 #include "llama-kv-cache.h"
 
+#include "ggml-impl.h"
 #include "gguf.h"
 #include "llama-impl.h"
 #include "llama-io.h"
@@ -1783,8 +1784,8 @@ static void set_pq2_0m_op_params(ggml_tensor * result, const ggml_tensor * cache
     if (cache->type != GGML_TYPE_PQ2_0M) {
         return;
     }
-    ((float *) result->op_params)[0] = lo;
-    ((float *) result->op_params)[1] = hi;
+    ggml_set_op_params_f32(result, 0, lo);
+    ggml_set_op_params_f32(result, 1, hi);
 }
 
 ggml_tensor * llama_kv_cache::get_k_scale(int32_t il) const {
