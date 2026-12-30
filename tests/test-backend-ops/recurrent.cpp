@@ -631,7 +631,149 @@ struct test_rwkv_wkv7 : public test_case {
 #pragma optimize("", off)
 #endif
 
+struct test_gated_delta_net_tree : public test_case {
+    const int64_t head_count;
+    const int64_t head_size;
+    const int64_t n_nodes;
+    const int     n_children; // node i hangs under node (i - 1) / n_children: 1 = a chain
+    const int     v_repeat;
+    const bool    state_out;
+    const bool    path_parity;
+    const int64_t n_walk;     // steps of the walk, < n_nodes ends it early
+
+    std::string vars() override {
+        return VARS_TO_STR7(head_count, head_size, n_nodes, n_children, v_repeat, state_out, n_walk);
+    }
+
+    test_gated_delta_net_tree(int64_t head_count = 4, int64_t head_size = 32, int64_t n_nodes = 16, int n_children = 2,
+            int v_repeat = 1, bool state_out = false, int64_t n_walk = -1, bool path_parity = false)
+        : head_count(head_count), head_size(head_size), n_nodes(n_nodes), n_children(n_children), v_repeat(v_repeat),
+          state_out(state_out), path_parity(path_parity), n_walk(n_walk < 0 ? n_nodes : n_walk) {}
+
+    bool run_whole_graph() override { return path_parity; }
+    size_t ctx_tensors() override { return path_parity ? 32 * n_nodes + 128 : test_case::ctx_tensors(); }
+    std::string op_desc(ggml_tensor *) override { return "GATED_DELTA_NET_TREE"; }
+    double max_nmse_err() override { return path_parity ? 2e-4 : test_case::max_nmse_err(); }
+    double err(const float * a, const float * b, size_t n) override {
+        if (!path_parity) {
+            return test_case::err(a, b, n);
+        }
+        double max_diff = 0;
+        for (size_t i = 0; i < n; ++i) {
+            max_diff = std::max(max_diff, (double) std::max(std::fabs(a[i]), std::fabs(b[i])));
+        }
+        return max_diff;
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int64_t H = head_count * v_repeat;
+        ggml_tensor * q      = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_count, n_nodes, 1);
+        ggml_tensor * k      = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, head_count, n_nodes, 1);
+        ggml_tensor * v      = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_size, H, n_nodes, 1);
+        ggml_tensor * g      = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, H, n_nodes, 1);
+        ggml_tensor * beta   = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, H, n_nodes, 1);
+        ggml_tensor * states = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, head_size * head_size * H, 3);
+        ggml_tensor * rows   = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+        ggml_tensor * walk   = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 3 * n_nodes);
+        ggml_set_name(v,    "v");
+        ggml_set_name(g,    "g");
+        ggml_set_name(beta, "beta");
+        ggml_set_name(rows, "rows");
+        ggml_set_name(walk, "walk");
+        q = ggml_l2_norm(ctx, q, 1e-6f);
+        k = ggml_l2_norm(ctx, k, 1e-6f);
+        ggml_tensor * out = ggml_gated_delta_net_tree(ctx, q, k, v, g, beta, states, rows, walk, state_out);
+        if (path_parity) {
+            GGML_ASSERT(n_walk == n_nodes && !state_out);
+            const int64_t D = head_size;
+            const size_t f = sizeof(float);
+            const auto one_token = [&](ggml_tensor * x, int64_t node) {
+                return ggml_view_4d(ctx, x, x->ne[0], x->ne[1], 1, 1, x->nb[1], x->nb[2], x->nb[3], node*x->nb[2]);
+            };
+            const auto state_view = [&](ggml_tensor * x, size_t offset) {
+                return ggml_view_4d(ctx, x, D, D, H, 1, D*f, D*D*f, D*D*H*f, offset);
+            };
+            std::vector<ggml_tensor *> chain_state;
+            ggml_tensor * delta = nullptr;
+            for (int64_t node = 0; node < n_nodes; ++node) {
+                // Starting at the same state row, run the ordinary one-token chain op down each path.
+                ggml_tensor * state = node == 0 ? state_view(states, states->nb[1]) : chain_state[(node - 1)/n_children];
+                ggml_tensor * step = ggml_gated_delta_net(ctx, one_token(q, node), one_token(k, node), one_token(v, node),
+                                                         one_token(g, node), one_token(beta, node), state, 1);
+                chain_state.push_back(state_view(step, D*H*f));
+                ggml_tensor * diff = ggml_sub(ctx, ggml_view_1d(ctx, out, D*H, node*out->nb[1]),
+                                                 ggml_view_1d(ctx, step, D*H, 0));
+                delta = delta ? ggml_concat(ctx, delta, diff, 0) : diff;
+            }
+            return delta;
+        }
+        if (n_walk == n_nodes) {
+            return out;
+        }
+        // a walk that ends early leaves the other nodes unwritten: compare the first n_walk nodes of a chain and the state
+        GGML_ASSERT(n_children == 1 && state_out);
+        const size_t nb = out->nb[1];
+        return ggml_concat(ctx, ggml_view_2d(ctx, out, out->ne[0], n_walk, nb, 0),
+                                ggml_view_2d(ctx, out, out->ne[0], head_size, nb, n_nodes * nb), 1);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (ggml_is_view_op(t->op)) { continue; }
+            if (strcmp(t->name, "g") == 0) {
+                init_tensor_uniform(t, -3.0f, -1e-4f);
+            } else if (strcmp(t->name, "beta") == 0) {
+                init_tensor_uniform(t, 0.0f, 1.0f);
+            } else if (strcmp(t->name, "v") == 0) {
+                init_tensor_uniform(t, -0.3f, 5.0f);
+            } else if (strcmp(t->name, "rows") == 0) {
+                const int32_t row = 1;
+                ggml_backend_tensor_set(t, &row, 0, sizeof(row));
+            } else if (strcmp(t->name, "walk") == 0) {
+                // depth-first: a node continues from the step before when that was its parent, else it loads its
+                // parent's level; every node with children saves its own level
+                std::vector<int32_t> depth(n_nodes, 0), order, todo = { 0 };
+                while (!todo.empty()) {
+                    const int32_t u = todo.back();
+                    todo.pop_back();
+                    order.push_back(u);
+                    for (int64_t c = (int64_t) u * n_children + n_children; c > (int64_t) u * n_children; --c) {
+                        if (c < n_nodes) {
+                            depth[c] = depth[u] + 1;
+                            todo.push_back((int32_t) c);
+                        }
+                    }
+                }
+                std::vector<int32_t> w(3 * n_nodes, -1);
+                for (int64_t j = 0; j < n_walk; ++j) {
+                    const int32_t u = order[j];
+                    const int32_t p = (u - 1) / n_children;
+                    w[j] = u;
+                    if (j > 0 && order[j - 1] != p) {
+                        w[n_nodes + j] = depth[p];
+                    }
+                    if ((int64_t) u * n_children + 1 < n_nodes) {
+                        w[2 * n_nodes + j] = depth[u];
+                    }
+                }
+                ggml_backend_tensor_set(t, w.data(), 0, w.size() * sizeof(int32_t));
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
+
 void add_eval_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    test_cases.emplace_back(new test_gated_delta_net_tree(4, 32, 16, 2, 1, false, -1, true)); // every path versus chain
+    test_cases.emplace_back(new test_gated_delta_net_tree(4, 32, 16, 2));           // binary tree
+    test_cases.emplace_back(new test_gated_delta_net_tree(4, 64, 16, 3, 1, true));  // with the state after the walk
+    test_cases.emplace_back(new test_gated_delta_net_tree(16, 128, 16, 2, 3));      // Qwen3.5-like: 48 heads, d=128
+    test_cases.emplace_back(new test_gated_delta_net_tree(4, 128, 16, 1, 1, true)); // a chain
+    test_cases.emplace_back(new test_gated_delta_net_tree(4, 64, 16, 1, 1, true, 5)); // a walk that ends early
+    test_cases.emplace_back(new test_gated_delta_net_tree(4, 32, 40, 4));           // wider than deep
+
 
     for (int64_t d_conv : {2, 3, 4, 7, 9}) {
         for (int64_t d_inner: {1024, 1536, 2048}) {

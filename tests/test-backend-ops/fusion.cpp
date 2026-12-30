@@ -5589,7 +5589,59 @@ struct test_cpy_snapshots : public test_case {
 #pragma optimize("", off)
 #endif
 
+struct test_ssm_conv_gather : public test_case {
+    const int64_t n_channels;
+    const int64_t n_steps;
+    const int64_t n_out;
+    const int64_t d_conv;
+
+    bool run_whole_graph() override { return true; }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "SSM_CONV_GATHER";
+    }
+
+    std::string vars() override {
+        return VARS_TO_STR4(n_channels, n_steps, n_out, d_conv);
+    }
+
+    test_ssm_conv_gather(int64_t n_channels = 10240, int64_t n_steps = 19, int64_t n_out = 16, int64_t d_conv = 4)
+        : n_channels(n_channels), n_steps(n_steps), n_out(n_out), d_conv(d_conv) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * steps  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_channels, n_steps);
+        ggml_tensor * idx    = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, d_conv * n_out);
+        ggml_tensor * kernel = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, d_conv, n_channels);
+        ggml_set_name(idx, "idx");
+
+        ggml_tensor * x = ggml_reshape_3d(ctx, ggml_get_rows(ctx, steps, idx), n_channels, d_conv, n_out);
+        x = ggml_cont(ctx, ggml_permute(ctx, x, 1, 0, 2, 3));
+        return ggml_silu(ctx, ggml_ssm_conv(ctx, x, kernel));
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (ggml_is_view_op(t->op)) { continue; }
+            if (strcmp(t->name, "idx") == 0) {
+                std::vector<int32_t> idx(t->ne[0]);
+                for (size_t i = 0; i < idx.size(); i++) {
+                    idx[i] = (int32_t) ((i * 7 + 3) % n_steps);
+                }
+                ggml_backend_tensor_set(t, idx.data(), 0, idx.size() * sizeof(int32_t));
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
+
 void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    test_cases.emplace_back(new test_ssm_conv_gather());
+    test_cases.emplace_back(new test_ssm_conv_gather(300, 8, 5));
+    test_cases.emplace_back(new test_ssm_conv_gather(64, 6, 3, 3)); // not fused: d_conv != 4
+
 
     // fused relu + sqr (squared ReLU)
     for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_F32}) {

@@ -1040,6 +1040,11 @@ typedef struct {
 } ggml_metal_kargs_ssm_conv;
 
 typedef struct {
+    int32_t  n_ch;
+    uint64_t nb11; // conv kernel: channel stride
+} ggml_metal_kargs_ssm_conv_gather;
+
+typedef struct {
     int32_t  nr;    // channels
     uint64_t nbs0;  // state: time stride
     uint64_t nbs1;  // state: channel stride
@@ -1134,6 +1139,21 @@ typedef struct {
     uint64_t nb82;
     uint64_t nb83;
 } ggml_metal_kargs_gated_delta_net;
+
+typedef struct {
+    int32_t  ne01;
+    int32_t  ne11;
+    int32_t  ne21;
+    int32_t  ne22;
+    uint64_t nb01;
+    uint64_t nb11;
+    uint64_t nb21;
+    int32_t  ns02;
+    int32_t  ns12;
+    int32_t  ns22;
+    int32_t  n_walk;
+    int32_t  n_tokens;
+} ggml_metal_kargs_gated_delta_net_tree;
 
 typedef struct {
     int32_t  ne00;

@@ -3812,3 +3812,17 @@ void llama_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const lla
 void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
     kv->get_prev_tokens(ubatch, n, res);
 }
+
+std::vector<uint32_t> llama_kv_cache_context::tree_cells() const {
+    const auto & idxs = sinfos[i_cur].idxs[0];
+    return std::vector<uint32_t>(idxs.begin(), idxs.end());
+}
+
+void llama_kv_cache::tree_prune(llama_seq_id seq_id, const std::vector<uint32_t> & tree_cells, const std::vector<bool> & keep) {
+    auto & cells = v_cells[seq_to_stream[seq_id]];
+    for (size_t i = 0; i < tree_cells.size(); ++i) {
+        if (!keep[i]) {
+            cells.seq_rm(tree_cells[i], seq_id);
+        }
+    }
+}

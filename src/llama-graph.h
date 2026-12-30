@@ -806,11 +806,13 @@ public:
             const llama_cparams & cparams,
             std::unique_ptr<llm_graph_input_attn_kv> inp_attn,
             std::unique_ptr<llm_graph_input_rs>      inp_rs,
-            const llama_memory_hybrid_context *      mctx) :
+            const llama_memory_hybrid_context *      mctx,
+            struct llama_tree *                      tree) :
         inp_attn(std::move(inp_attn)),
         inp_rs(std::move(inp_rs)),
         cparams(cparams),
-        mctx(mctx) { }
+        mctx(mctx),
+        tree(tree) { }
     virtual ~llm_graph_input_mem_hybrid() = default;
 
     void set_input(const llama_ubatch * ubatch) override;
@@ -826,6 +828,11 @@ public:
     const llama_cparams cparams;
 
     const llama_memory_hybrid_context * mctx;
+
+    // tree check (llama-tree.h), nullptr unless this graph decodes a tree
+    struct llama_tree * tree;
+    ggml_tensor * tree_win  = nullptr; // I32 [n * d_conv]
+    ggml_tensor * tree_walk = nullptr; // I32 [3 * n]
 };
 
 class llm_graph_input_mem_hybrid_k : public llm_graph_input_i {
@@ -977,6 +984,8 @@ struct llm_graph_params {
     int64_t                  dspark_ctx_width   = 0;
 
     const llama_hadamard * hdmd = nullptr;
+    struct llama_tree * tree = nullptr; // tree check (llama-tree.h): set when the ubatch is the tree
+    int32_t tree_n = 0;                 // its number of nodes
     ggml_tensor * mtp_chain_embd = nullptr;
 
     ggml_tensor * layer_inp_dev = nullptr; // own layer input device buffer (write)
@@ -1011,6 +1020,9 @@ struct llm_graph_params {
     // return true if the "other" params would result in a graph with the same topology as with the current params
     //   having the same topology allows us to reuse the graph in some cases
     bool allow_reuse(const llm_graph_params & other) const {
+        if (tree_n != other.tree_n) {
+            return false;
+        }
         // first check the ubatch
         bool can_reuse_ubatch =
             ubatch.equal_seqs() == other.ubatch.equal_seqs() &&
@@ -1295,6 +1307,7 @@ struct llm_graph_context {
     int64_t                  dspark_ctx_width;
 
     const llama_hadamard * hdmd;
+    struct llama_tree * tree;
 
     ggml_tensor * layer_inp_dev;
     ggml_tensor * layer_inp_src;

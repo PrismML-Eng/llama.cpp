@@ -1,4 +1,5 @@
 #include "llama-graph.h"
+#include "llama-tree.h"
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -1422,7 +1423,20 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
     // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
     mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
 
+    if (tree) {
+        GGML_ASSERT(inp_attn->self_attn_mask.raw->buffer && ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
+        tree->cells = mctx->get_attn()->tree_cells();
+        tree->pos0  = ubatch->pos[0];
+        llama_tree_patch_mask(inp_attn->self_attn_mask.raw, *tree);
+        ggml_backend_tensor_set(tree_win,  tree->win.data(),  0, ggml_nbytes(tree_win));
+        ggml_backend_tensor_set(tree_walk, tree->walk.data(), 0, ggml_nbytes(tree_walk));
+    }
+
     inp_rs->set_input_rs(mctx->get_recr(), ubatch);
+
+    if (tree) {
+        tree->s0_row = ((const int32_t *) inp_rs->s_copy->data)[0];
+    }
 }
 
 bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
@@ -1435,7 +1449,11 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
     res &= inp_attn->self_k_idxs->ne[0] == params.ubatch.n_tokens;
   //res &= inp_attn->self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
 
-    res &= can_reuse_attn_mask(inp_attn->self_attn_mask, mctx->get_attn(), params.ubatch, params.cparams);
+    if (tree) {
+        res &= can_reuse_kq_mask(inp_attn->self_attn_mask.raw, mctx->get_attn(), params.ubatch, params.cparams);
+    } else {
+        res &= can_reuse_attn_mask(inp_attn->self_attn_mask, mctx->get_attn(), params.ubatch, params.cparams);
+    }
 
     res &= inp_rs->can_reuse_rs(mctx->get_recr(), params);
 
@@ -1862,6 +1880,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     dspark_ctx_rows  (params.dspark_ctx_rows),
     dspark_ctx_width (params.dspark_ctx_width),
     hdmd             (params.hdmd),
+    tree             (params.tree),
     layer_inp_dev    (params.layer_inp_dev),
     layer_inp_src    (params.layer_inp_src),
     h_nextn_dev      (params.h_nextn_dev),
@@ -3699,7 +3718,7 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
      const llama_ubatch & ubatch,
     const llama_hparams & hparams,
     const llama_cparams & cparams,
-    const llama_kv_cache_context * mctx_cur) {
+    const llama_kv_cache_context * mctx_cur, bool dense_mask = false) {
 
     auto inp = std::make_unique<llm_graph_input_attn_kv>(hparams, cparams, mctx_cur);
 
@@ -3709,7 +3728,12 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
         inp->self_k_idxs = mctx_cur->build_input_k_idxs(ctx0, ubatch);
         inp->self_v_idxs = mctx_cur->build_input_v_idxs(ctx0, ubatch);
 
-        inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
+        if (dense_mask) {
+            inp->self_attn_mask.n_kv = mctx_cur->get_n_kv();
+            inp->self_attn_mask.raw = build_attn_inp_kq_mask(ctx0, mctx_cur, ubatch, cparams);
+        } else {
+            inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
+        }
     }
 
     inp->self_k_rot = mctx_cur->get_k_rot();
@@ -4813,9 +4837,16 @@ llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
     const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
 
     auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, hparams, cparams, mctx_cur->get_recr());
-    auto inp_attn = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
+    auto inp_attn = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn(), tree != nullptr);
 
-    auto inp = std::make_unique<llm_graph_input_mem_hybrid>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur);
+    auto inp = std::make_unique<llm_graph_input_mem_hybrid>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur, tree);
+
+    if (tree) {
+        tree->inp_win  = inp->tree_win  = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, tree->win.size());
+        tree->inp_walk = inp->tree_walk = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, tree->walk.size());
+        ggml_set_input(inp->tree_win);
+        ggml_set_input(inp->tree_walk);
+    }
 
     return (llm_graph_input_mem_hybrid *) res->add_input(std::move(inp));
 }

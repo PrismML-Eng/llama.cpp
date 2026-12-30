@@ -11965,6 +11965,120 @@ void ggml_compute_forward_gated_delta_net_replay(
     }
 }
 
+// ggml_compute_forward_gated_delta_net_tree
+// The per-token step is the one of ggml_compute_forward_gated_delta_net_replay_f32.
+static void ggml_compute_forward_gated_delta_net_tree_f32(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    const ggml_tensor * src_q      = dst->src[0];
+    const ggml_tensor * src_k      = dst->src[1];
+    const ggml_tensor * src_v      = dst->src[2];
+    const ggml_tensor * src_g      = dst->src[3];
+    const ggml_tensor * src_beta   = dst->src[4];
+    const ggml_tensor * src_states = dst->src[5];
+    const ggml_tensor * src_rows   = dst->src[6];
+    const ggml_tensor * src_walk   = dst->src[7];
+
+    const int64_t S_v      = src_v->ne[0];
+    const int64_t H        = src_v->ne[1];
+    const int64_t n_tokens = src_v->ne[2];
+    const int64_t n_walk   = ggml_nelements(src_walk) / 3;
+    const int64_t SS       = S_v * S_v;
+
+    const bool state_out = ggml_get_op_params_i32(dst, 0) != 0;
+
+    const int32_t * walk = (const int32_t *) src_walk->data;
+    const int32_t   row  = ((const int32_t *) src_rows->data)[0];
+
+    const float * s0        = (const float *) ((const char *) src_states->data + row * src_states->nb[1]);
+    float *       attn_out  = (float *) dst->data;
+    float *       state_dst = attn_out + S_v * H * n_tokens;
+
+    const float scale = 1.0f / sqrtf((float) S_v);
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    // per thread: the working state, delta, then the saved levels
+    float * s      = (float *) params->wdata + ith * ((GGML_GDN_TREE_MAX_LEVELS + 1) * SS + S_v);
+    float * delta  = s + SS;
+    float * levels = delta + S_v;
+
+    const int64_t dr  = (H + nth - 1) / nth;
+    const int64_t ih0 = dr * ith;
+    const int64_t ih1 = std::min(ih0 + dr, H);
+
+    for (int64_t ih = ih0; ih < ih1; ++ih) {
+        const int64_t iq1 = ih % src_q->ne[1];
+        const int64_t ik1 = ih % src_k->ne[1];
+
+        // state layout: s[j*S_v + i] = S[i][j] (row j = value column j)
+        memcpy(s, s0 + ih * SS, SS * sizeof(float));
+
+        for (int64_t j = 0; j < n_walk; ++j) {
+            const int32_t t    = walk[j];
+            const int32_t load = walk[n_walk + j];
+            const int32_t save = walk[2 * n_walk + j];
+            if (t < 0) {
+                break;
+            }
+            GGML_ASSERT(t < n_tokens && load < GGML_GDN_TREE_MAX_LEVELS && save < GGML_GDN_TREE_MAX_LEVELS);
+
+            if (load >= 0) {
+                memcpy(s, levels + load * SS, SS * sizeof(float));
+            }
+
+            const float * q_d = (const float *) ((const char *) src_q->data + t * src_q->nb[2] + iq1 * src_q->nb[1]);
+            const float * k_d = (const float *) ((const char *) src_k->data + t * src_k->nb[2] + ik1 * src_k->nb[1]);
+            const float * v_d = (const float *) ((const char *) src_v->data + t * src_v->nb[2] + ih  * src_v->nb[1]);
+
+            const float beta_val = *(const float *) ((const char *) src_beta->data + t * src_beta->nb[2] + ih * src_beta->nb[1]);
+            const float g_val    = *(const float *) ((const char *) src_g->data    + t * src_g->nb[2]    + ih * src_g->nb[1]);
+
+            ggml_vec_scale_f32(SS, s, expf(g_val));
+
+            for (int64_t i = 0; i < S_v; ++i) {
+                float sum = 0.0f;
+                ggml_vec_dot_f32(S_v, &sum, 0, &s[i * S_v], 0, k_d, 0, 1);
+                delta[i] = (v_d[i] - sum) * beta_val;
+            }
+
+            for (int64_t i = 0; i < S_v; ++i) {
+                ggml_vec_mad_f32(S_v, &s[i * S_v], k_d, delta[i]);
+            }
+
+            float * attn = attn_out + (t * H + ih) * S_v;
+            for (int64_t i = 0; i < S_v; ++i) {
+                float sum = 0.0f;
+                ggml_vec_dot_f32(S_v, &sum, 0, &s[i * S_v], 0, q_d, 0, 1);
+                attn[i] = sum * scale;
+            }
+
+            if (save >= 0) {
+                memcpy(levels + save * SS, s, SS * sizeof(float));
+            }
+        }
+
+        if (state_out) {
+            memcpy(state_dst + ih * SS, s, SS * sizeof(float));
+        }
+    }
+}
+
+void ggml_compute_forward_gated_delta_net_tree(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    switch (dst->src[0]->type) {
+        case GGML_TYPE_F32:
+            {
+                ggml_compute_forward_gated_delta_net_tree_f32(params, dst);
+            } break;
+        default:
+            {
+                GGML_ABORT("fatal error");
+            }
+    }
+}
 
 // ggml_compute_forward_dsv4_hc_comb
 

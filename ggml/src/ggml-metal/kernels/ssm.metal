@@ -534,3 +534,33 @@ kernel void kernel_ssm_conv_fold4(
     state_out[3*tid + 1] = win.z;
     state_out[3*tid + 2] = win.w;
 }
+
+// GET_ROWS + CONT + SSM_CONV + SILU, d_conv = 4 (GGML_METAL_FUSION_SSM_CONV_GATHER): output i is the conv over the
+// time steps idx[4*i .. 4*i + 3] of x. Same float4 dot as kernel_ssm_conv_f32_f32_4.
+kernel void kernel_ssm_conv_gather4_silu(
+        constant ggml_metal_kargs_ssm_conv_gather & args,
+        device const float * x,
+        device const   int * idx,
+        device const  char * kern,
+        device       float * dst,
+        uint3 tgpig[[threadgroup_position_in_grid]],
+        uint3 tpitg[[thread_position_in_threadgroup]],
+        uint3   ntg[[threads_per_threadgroup]]) {
+    const int ir = tgpig.x*ntg.x + tpitg.x;
+    if (ir >= args.n_ch) {
+        return;
+    }
+    const int i = tgpig.y;
+
+    device const float4 * c = (device const float4 *) (kern + ir*args.nb11);
+
+    float4 s;
+    FOR_UNROLL (short k = 0; k < 4; ++k) {
+        s[k] = x[idx[4*i + k]*args.n_ch + ir];
+    }
+
+    float sumf = 0.0f;
+    sumf += dot(s, c[0]);
+
+    dst[i*args.n_ch + ir] = sumf/(1.0f + exp(-sumf));
+}

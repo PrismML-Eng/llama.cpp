@@ -218,6 +218,57 @@ static bool ggml_metal_fusion_check_ssm_conv_silu(
     return true;
 }
 
+// GET_ROWS + CONT + SSM_CONV + UNARY (silu): the rows are time steps [n_ch, n_steps], gathered d_conv per output and
+// laid out as the conv input [d_conv, n_ch, n_out] of n_out sequences of one token. The fused kernel reads the
+// steps through the indices instead.
+static bool ggml_metal_fusion_check_ssm_conv_gather(
+        const ggml_metal_fusion       * fusion,
+        const ggml_tensor * const     * nodes,
+        const ggml_cgraph             * gf,
+        const int                     * node_idxs,
+              int                       idx,
+              ggml_metal_fusion_mode    mode) {
+    GGML_UNUSED(fusion);
+    GGML_UNUSED(mode);
+
+    const ggml_tensor * rows = nodes[0];
+    const ggml_tensor * cont = nodes[1];
+    const ggml_tensor * conv = nodes[2];
+    const ggml_tensor * un   = nodes[3];
+
+    const ggml_tensor * x    = rows->src[0];
+    const ggml_tensor * view = cont->src[0]; // the gathered rows [n_ch, d_conv * n_out] seen as [d_conv, n_ch, n_out]
+
+    const int64_t n_ch   = x->ne[0];
+    const int64_t d_conv = conv->src[1]->ne[0];
+    const int64_t n_out  = cont->ne[2];
+
+    if (x->type != GGML_TYPE_F32 || !ggml_is_contiguous(x) || rows->src[1]->type != GGML_TYPE_I32 ||
+        rows->type != GGML_TYPE_F32 || conv->src[1]->type != GGML_TYPE_F32 || d_conv != 4) {
+        return false;
+    }
+
+    if (view->view_src != rows || view->view_offs != 0 || rows->ne[1] != d_conv * n_out ||
+        cont->ne[0] != d_conv || cont->ne[1] != n_ch || cont->ne[3] != 1 ||
+        view->nb[0] != rows->nb[1] || view->nb[1] != rows->nb[0] || view->nb[2] != d_conv * rows->nb[1]) {
+        return false;
+    }
+
+    if (conv->src[0] != cont || un->src[0] != conv || un->src[1] || ggml_get_unary_op(un) != GGML_UNARY_OP_SILU ||
+        !ggml_is_contiguous(un)) {
+        return false;
+    }
+
+    // the gathered rows, their views, the conv input and the conv output have no other use
+    for (int i = node_idxs[idx]; i <= node_idxs[idx + 2]; ++i) {
+        if (ggml_node_get_use_count(gf, i) != 1 || (gf->nodes[i]->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // ADD x N: each ADD reads the previous ADD as src0, and all addends must share layout and buffer
 static bool ggml_metal_fusion_check_add_chain(
         const ggml_metal_fusion       * fusion,
@@ -985,6 +1036,10 @@ static const std::vector<ggml_op> ops_gdn_cache = { GGML_OP_GATED_DELTA_NET, GGM
 
 static const std::vector<ggml_op> ops_ssm_conv_silu = { GGML_OP_SSM_CONV, GGML_OP_UNARY };
 
+static const std::vector<ggml_op> ops_ssm_conv_gather = {
+    GGML_OP_GET_ROWS, GGML_OP_RESHAPE, GGML_OP_PERMUTE, GGML_OP_CONT, GGML_OP_SSM_CONV, GGML_OP_UNARY
+};
+
 static const std::vector<ggml_op> ops_moe_reduce_2 = {
     GGML_OP_MUL, GGML_OP_VIEW, GGML_OP_VIEW, GGML_OP_ADD
 };
@@ -1066,6 +1121,7 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
 
     { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
 
+    { GGML_METAL_FUSION_SSM_CONV_GATHER, ops_ssm_conv_gather,       {},     true,  ggml_metal_fusion_check_ssm_conv_gather },
     { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
 
     { GGML_METAL_FUSION_FWHT_SIGNED, ops_fwht_signed, {}, true, ggml_metal_fusion_check_fwht_signed },

@@ -15,8 +15,8 @@
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
-#include "llama-ext.h"
 #include "llama-sampler.h"
+#include "llama-tree.h"
 #include "llama.h"
 
 #include <algorithm>
@@ -2926,6 +2926,38 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
+    if (tree && tree->ready) {
+        LLAMA_LOG_ERROR("%s: commit or cancel the previous tree before decoding again\n", __func__);
+        return -1;
+    }
+
+    const bool tree_batch = tree && tree->active;
+    struct tree_decode_guard {
+        llama_context * ctx;
+        bool pending;
+        ~tree_decode_guard() { if (pending) { ctx->tree_cancel(); } }
+    } tree_guard { this, tree_batch };
+
+    if (tree_batch) {
+        const auto & tokens = batch_inp.tokens;
+        if (tokens.size() != (size_t) tree->n || tokens.size() > cparams.n_batch || tokens.size() > cparams.n_ubatch ||
+                tokens.front().seq_ids.size() != 1) {
+            LLAMA_LOG_ERROR("%s: a tree must cover one full batch and ubatch of one sequence\n", __func__);
+            return -1;
+        }
+        const llama_seq_id seq_id = *tokens.front().seq_ids.begin();
+        const int64_t pos0 = tokens.front().pos[0];
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const auto & tok = tokens[i];
+            if (tok.seq_ids.size() != 1 || !tok.seq_ids.count(seq_id) || !tok.output ||
+                    tok.has_embd || tok.embd_row >= 0 || (int64_t) tok.pos[0] != pos0 + tree->depth[i]) {
+                LLAMA_LOG_ERROR("%s: invalid tree sequence, position or output at row %zu\n", __func__, i);
+                return -1;
+            }
+        }
+        tree->seq_id = seq_id;
+    }
+
     if (!memory) {
         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
         return encode(batch_inp);
@@ -3073,6 +3105,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // handle any pending shifts/copies
     memory_update(false);
 
+    if (tree_batch) {
+        static_cast<llama_memory_hybrid *>(memory.get())->get_mem_recr()->tree_pass = true;
+    }
+
     llama_memory_context_ptr mctx;
 
     while (true) {
@@ -3196,6 +3232,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     do {
         const auto & ubatch = mctx->get_ubatch();
 
+        if (tree_batch && (n_tokens_prev != 0 || ubatch.n_tokens != n_tokens_all ||
+                ubatch.n_seqs != 1 || ubatch.n_seqs_unq != 1 || ubatch.seq_id_unq[0] != tree->seq_id)) {
+            LLAMA_LOG_ERROR("%s: a tree cannot be split or reordered into multiple sequences\n", __func__);
+            return -1;
+        }
+
         // count the outputs in this ubatch
         {
             int32_t n_outputs_new = 0;
@@ -3222,7 +3264,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             std::swap(gf_res_prev_active, chain_e->active);
         }
 
+        if (tree_batch) {
+            tree->evaluating = true;
+        }
         const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
+        if (tree_batch) {
+            tree->evaluating = false;
+        }
 
         if (chain_e) {
             // the per-step argmax rows, mapped to tokens in get_mtp_chain_ids()
@@ -3520,6 +3568,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 output_ids[out_ids[i]] = i;
             }
         }
+    }
+
+    if (tree_batch) {
+        if (tree->s0_row < 0 || tree->cells.size() != (size_t) tree->n) {
+            LLAMA_LOG_ERROR("%s: tree verification did not capture its memory state\n", __func__);
+            return -2;
+        }
+        static_cast<llama_memory_hybrid *>(memory.get())->get_mem_recr()->tree_pass = false;
+        tree->active = false;
+        tree->ready = true;
+        tree_guard.pending = false;
     }
 
     // wait for the computation to finish (automatically done when obtaining the model output)
@@ -4014,6 +4073,7 @@ llm_graph_params llama_context::graph_params(
                       const llama_ubatch & ubatch,
             const llama_memory_context_i * mctx,
                           llm_graph_type   gtype) const {
+    const bool tree_on = tree && tree->evaluating;
     return {
         /*.model       =*/ &model,
         /*.cparams     =*/ cparams,
@@ -4031,6 +4091,8 @@ llm_graph_params llama_context::graph_params(
         /*.dspark_ctx_rows    =*/ dspark_ctx.n_ctx_rows,
         /*.dspark_ctx_width   =*/ dspark_ctx.n_embd_cap,
         /*.hdmd        =*/ (hdmd.rot.empty() && hdmd.inv.empty()) ? nullptr : &hdmd,
+        /*.tree        =*/ tree_on ? tree.get() : nullptr,
+        /*.tree_n      =*/ tree_on ? tree->n : 0,
         /*.mtp_chain_embd =*/ mtp_chain_embd,
         /*.layer_inp_dev =*/ layer_inp_dev,
         /*.layer_inp_src =*/ supports_embd_row() ? cparams.ctx_other->get_layer_inp_dev() : nullptr,
@@ -6308,4 +6370,177 @@ bool llama_get_compute_shareable(const struct llama_context * ctx) {
 
 llama_context * llama_get_ctx_other(struct llama_context * ctx) {
     return ctx->get_cparams().ctx_other;
+}
+
+//
+// tree check (llama-tree.h)
+//
+
+// the backend that holds the recurrent state runs the commit, nullptr if the context cannot decode a tree
+ggml_backend_t llama_context::tree_backend() const {
+    const auto * hyb = dynamic_cast<const llama_memory_hybrid *>(memory.get());
+    if (!hyb || model.arch != LLM_ARCH_QWEN35 || cparams.n_seq_max != 1 || hyb->get_mem_recr()->rpl) {
+        return nullptr;
+    }
+    const auto & s_l = hyb->get_mem_recr()->s_l;
+    const auto   it  = std::find_if(s_l.begin(), s_l.end(), [](const ggml_tensor * s) { return s != nullptr; });
+    if (it == s_l.end() || (*it)->type != GGML_TYPE_F32) {
+        return nullptr;
+    }
+
+    // it needs the tree op
+    const int64_t S = model.hparams.ssm_d_state;
+    const int64_t H = (*it)->ne[0] / (S * S);
+    ggml_context_ptr ctx_ptr { ggml_init({ ggml_tensor_overhead() * 8, nullptr, true }) };
+    ggml_context * ctx0 = ctx_ptr.get();
+    ggml_tensor * qkv = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, S, H, 1);
+    ggml_tensor * g   = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, H, 1);
+    ggml_tensor * op  = ggml_gated_delta_net_tree(ctx0, qkv, qkv, qkv, g, g, *it,
+            ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 1), ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 3), true);
+
+    for (auto & backend : backends) {
+        if (ggml_backend_supports_buft(backend.get(), ggml_backend_buffer_get_type((*it)->buffer))) {
+            return ggml_backend_supports_op(backend.get(), op) ? backend.get() : nullptr;
+        }
+    }
+    return nullptr;
+}
+
+bool llama_context::tree_supported() const {
+    return tree_backend() != nullptr;
+}
+
+bool llama_context::tree_set(const int32_t * parent, int32_t n) {
+    if (!parent || n <= 0 || (uint32_t) n > cparams.n_batch || (uint32_t) n > cparams.n_ubatch ||
+            (tree && (tree->active || tree->ready))) {
+        return false;
+    }
+    if (!tree) {
+        ggml_backend_t backend = tree_backend();
+        if (!backend) {
+            return false;
+        }
+        tree = std::make_unique<llama_tree>();
+        tree->backend = backend;
+        tree->galloc.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
+    }
+    tree->active = llama_tree_build(*tree, parent, n, model.hparams.ssm_d_conv);
+    return tree->active;
+}
+
+void llama_context::tree_cancel() {
+    if (!tree) {
+        return;
+    }
+    static_cast<llama_memory_hybrid *>(memory.get())->get_mem_recr()->tree_pass = false;
+    tree->active = tree->evaluating = tree->ready = false;
+    tree->seq_id = tree->s0_row = -1;
+    tree->cells.clear();
+}
+
+bool llama_context::tree_commit(llama_seq_id seq_id, const int32_t * path, int32_t n_path) {
+    if (!tree || !tree->ready) {
+        return false;
+    }
+    struct tree_commit_guard {
+        llama_context * ctx;
+        ~tree_commit_guard() { ctx->tree_cancel(); }
+    } restore { this };
+
+    if (tree->seq_id != seq_id || tree->s0_row < 0 || !path || n_path < 1 || n_path > tree->n || path[0] != 0) {
+        return false;
+    }
+    auto & t    = *tree;
+    auto * hyb  = static_cast<llama_memory_hybrid *>(memory.get());
+    auto * recr = hyb->get_mem_recr();
+
+    const int32_t d_conv = model.hparams.ssm_d_conv;
+
+    // the gated delta net walks the path alone, and the new conv state is the last steps of the path's history
+    std::vector<bool>    keep(t.n, false);
+    std::vector<int32_t> walk((size_t) 3 * n_path, -1);
+    std::vector<int32_t> steps(d_conv - 1);
+    std::iota(steps.begin(), steps.end(), 0);
+    for (int32_t i = 0; i < n_path; ++i) {
+        if (path[i] < 0 || path[i] >= t.n || (i > 0 && t.parent[path[i]] != path[i - 1])) {
+            return false;
+        }
+        keep[path[i]] = true;
+        walk[i]       = path[i];
+        steps.push_back(d_conv - 1 + path[i]);
+    }
+    steps.erase(steps.begin(), steps.end() - (d_conv - 1));
+
+    hyb->get_mem_attn()->tree_prune(seq_id, t.cells, keep);
+
+    const int32_t src_row = t.s0_row;
+    const int64_t dst_row = recr->tree_commit(seq_id, t.pos0 + n_path - 1);
+    if (dst_row < 0) {
+        return false;
+    }
+
+    const size_t max_nodes = 32 * t.layers.size() + 16;
+    ggml_context_ptr ctx_ptr { ggml_init({ ggml_tensor_overhead() * max_nodes + ggml_graph_overhead_custom(max_nodes, false), nullptr, true }) };
+    ggml_context * ctx0 = ctx_ptr.get();
+    ggml_cgraph *  gf   = ggml_new_graph_custom(ctx0, max_nodes, false);
+
+    ggml_tensor * inp_walk  = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, walk.size());
+    ggml_tensor * inp_steps = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, steps.size());
+    ggml_tensor * inp_src   = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 1);
+    ggml_tensor * inp_dst   = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, 1);
+    for (ggml_tensor * inp : { inp_walk, inp_steps, inp_src, inp_dst }) {
+        ggml_set_input(inp);
+    }
+
+    // a leaf at the memory of a tensor of the tree decode
+    auto alias = [&](const ggml_tensor * x) {
+        ggml_tensor * a = ggml_new_tensor(ctx0, x->type, GGML_MAX_DIMS, x->ne);
+        memcpy(a->nb, x->nb, sizeof(a->nb));
+        a->data   = x->data;
+        a->buffer = x->view_src ? x->view_src->buffer : x->buffer;
+        return a;
+    };
+
+    for (size_t il = 0; il < t.layers.size(); ++il) {
+        const auto & l = t.layers[il];
+        if (!l.q) {
+            continue;
+        }
+        ggml_tensor * s_all = recr->s_l[il];
+        ggml_tensor * r_all = recr->r_l[il];
+
+        ggml_tensor * out = ggml_gated_delta_net_tree(ctx0, alias(l.q), alias(l.k), alias(l.v), alias(l.g), alias(l.b),
+                s_all, inp_src, inp_walk, true);
+        ggml_tensor * state = ggml_view_2d(ctx0, out, s_all->ne[0], 1, s_all->nb[1], t.n * out->nb[1]);
+        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, s_all, state, inp_dst));
+
+        ggml_tensor * conv = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_get_rows(ctx0, alias(l.conv), inp_steps)));
+        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, r_all, ggml_reshape_2d(ctx0, conv, r_all->ne[0], 1), inp_dst));
+    }
+
+    if (!ggml_gallocr_alloc_graph(t.galloc.get(), gf)) {
+        return false;
+    }
+    ggml_backend_tensor_set(inp_walk,  walk.data(),  0, ggml_nbytes(inp_walk));
+    ggml_backend_tensor_set(inp_steps, steps.data(), 0, ggml_nbytes(inp_steps));
+    ggml_backend_tensor_set(inp_src,   &src_row,     0, ggml_nbytes(inp_src));
+    ggml_backend_tensor_set(inp_dst,   &dst_row,     0, ggml_nbytes(inp_dst));
+
+    return ggml_backend_graph_compute(t.backend, gf) == GGML_STATUS_SUCCESS;
+}
+
+bool llama_tree_supported(const llama_context * ctx) {
+    return ctx->tree_supported();
+}
+
+bool llama_set_tree(llama_context * ctx, const int32_t * parent, int32_t n) {
+    return ctx->tree_set(parent, n);
+}
+
+void llama_tree_cancel(llama_context * ctx) {
+    ctx->tree_cancel();
+}
+
+bool llama_tree_commit(llama_context * ctx, llama_seq_id seq_id, const int32_t * path, int32_t n_path) {
+    return ctx->tree_commit(seq_id, path, n_path);
 }

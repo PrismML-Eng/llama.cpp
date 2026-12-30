@@ -237,6 +237,23 @@ LLAMA_API const float * llama_get_embeddings_nextn_gen_data(struct llama_context
 LLAMA_API std::vector<float> llama_model_decision_calibration(const struct llama_model * model, const char * name);
 
 //
+// tree check: one decode verifies a tree of draft tokens instead of a chain (see llama-tree.h)
+//
+
+// true for a hybrid (attention + gated delta net) model with a single sequence
+LLAMA_API bool llama_tree_supported(const struct llama_context * ctx);
+
+// The next llama_decode carries the n nodes of a tree, all of one sequence and all with outputs. Node 0 is the root,
+// parent[0] = -1 and parent[i] < i, in breadth-first order. Node i sits at the position of the root + its depth.
+// That decode leaves the recurrent state as it was.
+LLAMA_API bool llama_set_tree(struct llama_context * ctx, const int32_t * parent, int32_t n);
+
+// After that decode: keep the nodes of path (from the root down, n_path >= 1) as if they alone had been decoded, and
+// drop the other nodes.
+LLAMA_API bool llama_tree_commit(struct llama_context * ctx, llama_seq_id seq_id, const int32_t * path, int32_t n_path);
+LLAMA_API void llama_tree_cancel(struct llama_context * ctx);
+
+//
 // model/context data extraction
 //
 
