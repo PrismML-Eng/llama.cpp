@@ -123,8 +123,8 @@ if (CUDAToolkit_FOUND)
 
     ggml_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR} SRCS)
     list(APPEND GGML_SOURCES_CUDA ${SRCS})
-    # In-place q4_0/q8_0 K/V MMA instances, NVIDIA only (ggml_cuda_fattn_mma_kv_native_supported)
-    file(GLOB   SRCS "template-instances/fattn-mma-f16-instance-q4_0-ncols*.cu" "template-instances/fattn-mma-f16-instance-q8_0-ncols*.cu")
+    # In-place q4_0/q8_0/pq2_0m K/V MMA instances, NVIDIA only (ggml_cuda_fattn_mma_kv_native_supported)
+    file(GLOB   SRCS "template-instances/fattn-mma-f16-instance-q4_0-ncols*.cu" "template-instances/fattn-mma-f16-instance-q8_0-ncols*.cu" "template-instances/fattn-mma-f16-instance-pq2_0m-ncols*.cu")
     list(APPEND GGML_SOURCES_CUDA ${SRCS})
 
     ggml_add_backend_library(ggml-cuda
