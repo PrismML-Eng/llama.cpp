@@ -262,6 +262,9 @@ void quantize(uint dst_idx, uint src_idx)
 // of ulp(x) with |frac| < 1, and q != 0 implies |x| >= 1).
 uint quantize_pq2_0m(float x)
 {
+    // NaN source value -> CPU ref yields q = 0 (roundf(NaN) -> (int) cast -> clamp);
+    // guard avoids driver-dependent clamp(NaN) and SPIR-V int(NaN) UB.
+    if (isnan(x)) return 0u;
     x = clamp(x, -4.0f, 4.0f); // avoid UB int() conversion on extreme outliers
     int q = int(x);            // trunc toward zero
     float frac = x - float(q);
