@@ -1,6 +1,6 @@
 // Verify repacked PTQ1_0 MUL_MAT against the plain PTQ1_0 path across
 // single/multi-row tiles (M = 1, 2, 3, 4, 5, 8, 9), Q8_0 widths (N % 128 == 0,
-// N % 256 != 0), Q8_K widths (N % 256 == 0), multiple thread counts, and 3D batches.
+// N % 256 != 0), Q8_K widths (N % 256 == 0), and multiple thread counts.
 
 #include "ggml.h"
 #include "ggml-backend.h"
