@@ -5,6 +5,11 @@
 // This effectively selects the generic implementation.
 
 #if defined(GGML_CPU_GENERIC)
+// PTQ1_0 natural 4-row repack (x86 AVX2 implementation only)
+#define ggml_gemv_ptq1_nat_4x8_q8_0_generic ggml_gemv_ptq1_nat_4x8_q8_0
+#define ggml_gemv_ptq1_nat_4x8_q8_K_generic ggml_gemv_ptq1_nat_4x8_q8_K
+#define ggml_gemm_ptq1_nat_4x8_q8_0_generic ggml_gemm_ptq1_nat_4x8_q8_0
+#define ggml_gemm_ptq1_nat_4x8_q8_K_generic ggml_gemm_ptq1_nat_4x8_q8_K
 // PQ2_0 4x8 Q8_K repack (Arm NEON implementation only)
 #define ggml_gemv_pq2_0_4x8_q8_K_generic ggml_gemv_pq2_0_4x8_q8_K
 #define ggml_gemm_pq2_0_4x8_q8_K_generic ggml_gemm_pq2_0_4x8_q8_K
@@ -89,6 +94,11 @@
 #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
 #define ggml_gemm_pq2_0_4x8_q8_0_generic ggml_gemm_pq2_0_4x8_q8_0
 #elif defined(__aarch64__) || defined(__arm__) || defined(_M_ARM) || defined(_M_ARM64) || defined(_M_ARM64EC)
+// PTQ1_0 natural 4-row repack (x86 AVX2 implementation only)
+#define ggml_gemv_ptq1_nat_4x8_q8_0_generic ggml_gemv_ptq1_nat_4x8_q8_0
+#define ggml_gemv_ptq1_nat_4x8_q8_K_generic ggml_gemv_ptq1_nat_4x8_q8_K
+#define ggml_gemm_ptq1_nat_4x8_q8_0_generic ggml_gemm_ptq1_nat_4x8_q8_0
+#define ggml_gemm_ptq1_nat_4x8_q8_K_generic ggml_gemm_ptq1_nat_4x8_q8_K
 // quants.c
 #define ggml_vec_dot_f8_e4m3_f32_generic ggml_vec_dot_f8_e4m3_f32
 #define ggml_vec_dot_ptq1_g_q8_0_generic ggml_vec_dot_ptq1_g_q8_0
@@ -137,6 +147,11 @@
 #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
 
 #elif defined(__POWERPC__) || defined(__powerpc__)
+// PTQ1_0 natural 4-row repack (x86 AVX2 implementation only)
+#define ggml_gemv_ptq1_nat_4x8_q8_0_generic ggml_gemv_ptq1_nat_4x8_q8_0
+#define ggml_gemv_ptq1_nat_4x8_q8_K_generic ggml_gemv_ptq1_nat_4x8_q8_K
+#define ggml_gemm_ptq1_nat_4x8_q8_0_generic ggml_gemm_ptq1_nat_4x8_q8_0
+#define ggml_gemm_ptq1_nat_4x8_q8_K_generic ggml_gemm_ptq1_nat_4x8_q8_K
 // PQ2_0 4x8 Q8_K repack (Arm NEON implementation only)
 #define ggml_gemv_pq2_0_4x8_q8_K_generic ggml_gemv_pq2_0_4x8_q8_K
 #define ggml_gemm_pq2_0_4x8_q8_K_generic ggml_gemm_pq2_0_4x8_q8_K
@@ -202,6 +217,11 @@
 #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
 #define ggml_gemm_pq2_0_4x8_q8_0_generic ggml_gemm_pq2_0_4x8_q8_0
 #elif defined(__loongarch64)
+// PTQ1_0 natural 4-row repack (x86 AVX2 implementation only)
+#define ggml_gemv_ptq1_nat_4x8_q8_0_generic ggml_gemv_ptq1_nat_4x8_q8_0
+#define ggml_gemv_ptq1_nat_4x8_q8_K_generic ggml_gemv_ptq1_nat_4x8_q8_K
+#define ggml_gemm_ptq1_nat_4x8_q8_0_generic ggml_gemm_ptq1_nat_4x8_q8_0
+#define ggml_gemm_ptq1_nat_4x8_q8_K_generic ggml_gemm_ptq1_nat_4x8_q8_K
 // PQ2_0 4x8 Q8_K repack (Arm NEON implementation only)
 #define ggml_gemv_pq2_0_4x8_q8_K_generic ggml_gemv_pq2_0_4x8_q8_K
 #define ggml_gemm_pq2_0_4x8_q8_K_generic ggml_gemm_pq2_0_4x8_q8_K
@@ -267,6 +287,11 @@
 #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
 #define ggml_gemm_pq2_0_4x8_q8_0_generic ggml_gemm_pq2_0_4x8_q8_0
 #elif defined(__riscv)
+// PTQ1_0 natural 4-row repack (x86 AVX2 implementation only)
+#define ggml_gemv_ptq1_nat_4x8_q8_0_generic ggml_gemv_ptq1_nat_4x8_q8_0
+#define ggml_gemv_ptq1_nat_4x8_q8_K_generic ggml_gemv_ptq1_nat_4x8_q8_K
+#define ggml_gemm_ptq1_nat_4x8_q8_0_generic ggml_gemm_ptq1_nat_4x8_q8_0
+#define ggml_gemm_ptq1_nat_4x8_q8_K_generic ggml_gemm_ptq1_nat_4x8_q8_K
 // PQ2_0 4x8 Q8_K repack (Arm NEON implementation only)
 #define ggml_gemv_pq2_0_4x8_q8_K_generic ggml_gemv_pq2_0_4x8_q8_K
 #define ggml_gemm_pq2_0_4x8_q8_K_generic ggml_gemm_pq2_0_4x8_q8_K
@@ -324,6 +349,11 @@
 #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
 #define ggml_gemm_pq2_0_4x8_q8_0_generic ggml_gemm_pq2_0_4x8_q8_0
 #elif defined(__s390x__)
+// PTQ1_0 natural 4-row repack (x86 AVX2 implementation only)
+#define ggml_gemv_ptq1_nat_4x8_q8_0_generic ggml_gemv_ptq1_nat_4x8_q8_0
+#define ggml_gemv_ptq1_nat_4x8_q8_K_generic ggml_gemv_ptq1_nat_4x8_q8_K
+#define ggml_gemm_ptq1_nat_4x8_q8_0_generic ggml_gemm_ptq1_nat_4x8_q8_0
+#define ggml_gemm_ptq1_nat_4x8_q8_K_generic ggml_gemm_ptq1_nat_4x8_q8_K
 // PQ2_0 4x8 Q8_K repack (Arm NEON implementation only)
 #define ggml_gemv_pq2_0_4x8_q8_K_generic ggml_gemv_pq2_0_4x8_q8_K
 #define ggml_gemm_pq2_0_4x8_q8_K_generic ggml_gemm_pq2_0_4x8_q8_K
@@ -391,6 +421,11 @@
 #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
 #define ggml_gemm_pq2_0_4x8_q8_0_generic ggml_gemm_pq2_0_4x8_q8_0
 #elif defined(__wasm__)
+// PTQ1_0 natural 4-row repack (x86 AVX2 implementation only)
+#define ggml_gemv_ptq1_nat_4x8_q8_0_generic ggml_gemv_ptq1_nat_4x8_q8_0
+#define ggml_gemv_ptq1_nat_4x8_q8_K_generic ggml_gemv_ptq1_nat_4x8_q8_K
+#define ggml_gemm_ptq1_nat_4x8_q8_0_generic ggml_gemm_ptq1_nat_4x8_q8_0
+#define ggml_gemm_ptq1_nat_4x8_q8_K_generic ggml_gemm_ptq1_nat_4x8_q8_K
 // PQ2_0 4x8 Q8_K repack (Arm NEON implementation only)
 #define ggml_gemv_pq2_0_4x8_q8_K_generic ggml_gemv_pq2_0_4x8_q8_K
 #define ggml_gemm_pq2_0_4x8_q8_K_generic ggml_gemm_pq2_0_4x8_q8_K
