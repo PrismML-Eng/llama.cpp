@@ -406,6 +406,14 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
         quantize &= name.find("attn_v_b.weight")         == std::string::npos;
     }
 
+    // Keep Qwen4 control projections and depthwise convolution in their source precision.
+    if (arch == LLM_ARCH_QWEN4EXP) {
+        quantize &= name.find("hc_")        == std::string::npos;
+        quantize &= name.find("ssm_beta")   == std::string::npos;
+        quantize &= name.find("ssm_alpha")  == std::string::npos;
+        quantize &= name.find("ple_conv1d") == std::string::npos;
+    }
+
     // xing4_0: do not quantize the MHC hyper-connection gate matrices
     // (the 1D hc_*_base / hc_*_scale tensors are already excluded by the n_dims < 2 rule)
     if (arch == LLM_ARCH_XING4_0) {
