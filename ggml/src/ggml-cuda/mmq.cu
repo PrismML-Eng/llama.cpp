@@ -191,6 +191,38 @@ static int ggml_cuda_mmq_get_J_best(
     return J_best;
 }
 
+// Opt-in tile table measured for routed Q1_0/PTQ1_0 MMQ on B300.
+static int ggml_cuda_moe_mmq_j_b300(const int64_t ncols) {
+    if (ncols < 256 || ncols > 3392) {
+        return 0;
+    }
+    if (ncols <= 320) {
+        return 16;
+    }
+    if (ncols <= 448) {
+        return 24;
+    }
+    if (ncols <= 832) {
+        return 32;
+    }
+    if (ncols <= 1088) {
+        return 40;
+    }
+    if (ncols <= 1472) {
+        return 48;
+    }
+    if (ncols <= 1984) {
+        return 64;
+    }
+    if (ncols <= 2624) {
+        return 80;
+    }
+    if (ncols <= 3008) {
+        return 96;
+    }
+    return 112;
+}
+
 // A tile of size J can read in at most J - 1 extra columns.
 // For simplicity, round up the padding of a full tile to a multiple of the number of bytes that nthreads can load in parallel.
 static size_t ggml_cuda_mmq_src1_padding(const int J, const int nthreads) {
@@ -319,6 +351,19 @@ void ggml_cuda_mul_mat_q(
         }
 
         J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
+    }
+    if (ids && ne12 >= 256 && (src0->type == GGML_TYPE_Q1_0 || src0->type == GGML_TYPE_PTQ1_0)) {
+        const char * j_env    = getenv("GGML_CUDA_MOE_MMQ_J");
+        const char * auto_env = getenv("GGML_CUDA_MOE_MMQ_J_AUTO");
+        const int    j =
+            j_env ? atoi(j_env) : (auto_env && atoi(auto_env) != 0 && cc == 1030 ? ggml_cuda_moe_mmq_j_b300(ne12) : 0);
+        if (j >= 8 && j <= 128 && j % 8 == 0) {
+            const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, j, fallback, cc, prec_src1);
+            if (config.type != GGML_TYPE_COUNT && mmq_get_nbytes_shared(config, cc) <= smpbo) {
+                J_best        = j;
+                nthreads_best = config.nthreads;
+            }
+        }
     }
     GGML_ASSERT(J_best > 0);
 
