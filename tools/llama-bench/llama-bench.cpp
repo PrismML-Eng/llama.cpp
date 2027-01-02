@@ -346,6 +346,8 @@ struct cmd_params {
     std::vector<int>                 n_ubatch;
     std::vector<ggml_type>           type_k;
     std::vector<ggml_type>           type_v;
+    std::vector<float>             kv_pq2_0m_lo;
+    std::vector<float>             kv_pq2_0m_hi;
     std::vector<int>                 n_threads;
     std::vector<std::string>         cpu_mask;
     std::vector<bool>                cpu_strict;
@@ -392,6 +394,8 @@ static const cmd_params cmd_params_defaults = {
     /* n_ubatch             */ { 512 },
     /* type_k               */ { GGML_TYPE_F16 },
     /* type_v               */ { GGML_TYPE_F16 },
+    /* kv_pq2_0m_lo         */ { -1.0f },
+    /* kv_pq2_0m_hi         */ { -1.0f },
     /* n_threads            */ { common_cpu_get_num_math() },
     /* cpu_mask             */ { "0x0" },
     /* cpu_strict           */ { false },
@@ -466,6 +470,8 @@ static void print_usage(int /* argc */, char ** argv) {
     printf("  -ub, --ubatch-size <n>                            (default: %s)\n", join(cmd_params_defaults.n_ubatch, ",").c_str());
     printf("  -ctk, --cache-type-k <t>                          (default: %s)\n", join(transform_to_str(cmd_params_defaults.type_k, ggml_type_name), ",").c_str());
     printf("  -ctv, --cache-type-v <t>                          (default: %s)\n", join(transform_to_str(cmd_params_defaults.type_v, ggml_type_name), ",").c_str());
+    printf("  --kv-pq2-lo <f>                                   (default: 0.02, or LLAMA_PQ2_0M_LO)\n");
+    printf("  --kv-pq2-hi <f>                                   (default: 0.98, or LLAMA_PQ2_0M_HI)\n");
     printf("  -t, --threads <n>                                 (default: %s)\n", join(cmd_params_defaults.n_threads, ",").c_str());
     printf("  -C, --cpu-mask <hex,hex>                          (default: %s)\n", join(cmd_params_defaults.cpu_mask, ",").c_str());
     printf("  --cpu-strict <0|1>                                (default: %s)\n", join(cmd_params_defaults.cpu_strict, ",").c_str());
@@ -643,6 +649,24 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                     break;
                 }
                 params.type_v.insert(params.type_v.end(), types.begin(), types.end());
+            } else if (arg == "--kv-pq2-lo") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                auto p = string_split<std::string>(argv[i], split_delim);
+                for (const auto & t : p) {
+                    params.kv_pq2_0m_lo.push_back(std::stof(t));
+                }
+            } else if (arg == "--kv-pq2-hi") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                auto p = string_split<std::string>(argv[i], split_delim);
+                for (const auto & t : p) {
+                    params.kv_pq2_0m_hi.push_back(std::stof(t));
+                }
             } else if (arg == "-dev" || arg == "--device") {
                 if (++i >= argc) {
                     invalid_param = true;
@@ -1112,6 +1136,26 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
     if (params.type_v.empty()) {
         params.type_v = cmd_params_defaults.type_v;
     }
+    if (params.kv_pq2_0m_lo.empty()) {
+        params.kv_pq2_0m_lo = cmd_params_defaults.kv_pq2_0m_lo;
+    }
+    if (params.kv_pq2_0m_hi.empty()) {
+        params.kv_pq2_0m_hi = cmd_params_defaults.kv_pq2_0m_hi;
+    }
+    // resolve the unset sentinel (-1) the way llama-context does (env var > default),
+    // so the rows carry the range actually used instead of -1
+    for (auto & v : params.kv_pq2_0m_lo) {
+        if (v < 0.0f) {
+            const char * env = getenv("LLAMA_PQ2_0M_LO");
+            v = env ? (float)atof(env) : 0.02f;
+        }
+    }
+    for (auto & v : params.kv_pq2_0m_hi) {
+        if (v < 0.0f) {
+            const char * env = getenv("LLAMA_PQ2_0M_HI");
+            v = env ? (float)atof(env) : 0.98f;
+        }
+    }
     if (params.n_gpu_layers.empty()) {
         params.n_gpu_layers = cmd_params_defaults.n_gpu_layers;
     }
@@ -1188,6 +1232,8 @@ struct cmd_params_instance {
     int                n_ubatch;
     ggml_type          type_k;
     ggml_type          type_v;
+    float                kv_pq2_0m_lo;
+    float                kv_pq2_0m_hi;
     int                n_threads;
     std::string        cpu_mask;
     bool               cpu_strict;
@@ -1281,6 +1327,8 @@ struct cmd_params_instance {
         cparams.n_ubatch        = n_ubatch;
         cparams.type_k          = type_k;
         cparams.type_v          = type_v;
+        cparams.kv_pq2_0m_lo    = kv_pq2_0m_lo;
+        cparams.kv_pq2_0m_hi    = kv_pq2_0m_hi;
         cparams.offload_kqv     = !no_kv_offload;
         cparams.flash_attn_type = flash_attn;
         cparams.embeddings      = embeddings;
@@ -1316,6 +1364,8 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
     for (const auto & nub : params.n_ubatch)
     for (const auto & tk : params.type_k)
     for (const auto & tv : params.type_v)
+    for (const auto & lo : params.kv_pq2_0m_lo)
+    for (const auto & hi : params.kv_pq2_0m_hi)
     for (const auto & nkvo : params.no_kv_offload)
     for (const auto & fa : params.flash_attn)
     for (const auto & nt : params.n_threads)
@@ -1336,6 +1386,8 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .n_ubatch              = */ nub,
                 /* .type_k                = */ tk,
                 /* .type_v                = */ tv,
+                /* .kv_pq2_0m_lo          = */ lo,
+                /* .kv_pq2_0m_hi          = */ hi,
                 /* .n_threads             = */ nt,
                 /* .cpu_mask              = */ cm,
                 /* .cpu_strict            = */ cs,
@@ -1374,6 +1426,8 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .n_ubatch              = */ nub,
                 /* .type_k                = */ tk,
                 /* .type_v                = */ tv,
+                /* .kv_pq2_0m_lo          = */ lo,
+                /* .kv_pq2_0m_hi          = */ hi,
                 /* .n_threads             = */ nt,
                 /* .cpu_mask              = */ cm,
                 /* .cpu_strict            = */ cs,
@@ -1412,6 +1466,8 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .n_ubatch              = */ nub,
                 /* .type_k                = */ tk,
                 /* .type_v                = */ tv,
+                /* .kv_pq2_0m_lo          = */ lo,
+                /* .kv_pq2_0m_hi          = */ hi,
                 /* .n_threads             = */ nt,
                 /* .cpu_mask              = */ cm,
                 /* .cpu_strict            = */ cs,
@@ -1459,6 +1515,8 @@ struct test {
     int                      poll;
     ggml_type                type_k;
     ggml_type                type_v;
+    float                    kv_pq2_0m_lo;
+    float                    kv_pq2_0m_hi;
     int                      n_gpu_layers;
     int                      n_cpu_moe;
     llama_split_mode         split_mode;
@@ -1500,6 +1558,8 @@ struct test {
         poll           = inst.poll;
         type_k         = inst.type_k;
         type_v         = inst.type_v;
+        kv_pq2_0m_lo   = inst.kv_pq2_0m_lo;
+        kv_pq2_0m_hi   = inst.kv_pq2_0m_hi;
         n_gpu_layers   = inst.n_gpu_layers;
         n_cpu_moe      = inst.n_cpu_moe;
         split_mode     = inst.split_mode;
@@ -1571,7 +1631,7 @@ struct test {
             "build_commit",   "build_number",   "cpu_info",      "gpu_info",       "backends",
             "model_filename", "model_type",     "model_size",    "model_n_params", "n_batch",
             "n_ubatch",       "n_threads",      "cpu_mask",      "cpu_strict",     "poll",
-            "type_k",         "type_v",         "n_gpu_layers",  "n_cpu_moe",      "split_mode",
+            "type_k",         "type_v",         "kv_pq2_lo",     "kv_pq2_hi",     "n_gpu_layers",  "n_cpu_moe",      "split_mode",
             "main_gpu",       "no_kv_offload",  "flash_attn",    "devices",        "tensor_split",
             "tensor_buft_overrides",            "load_mode",     "lazy_mode",
             "embeddings",
@@ -1596,7 +1656,7 @@ struct test {
             field == "embeddings" || field == "no_host" || field == "repack") {
             return BOOL;
         }
-        if (field == "avg_ts" || field == "stddev_ts") {
+        if (field == "avg_ts" || field == "stddev_ts" || field == "kv_pq2_lo" || field == "kv_pq2_hi") {
             return FLOAT;
         }
         if (field == "load_mode" || field == "lazy_mode") {
@@ -1659,6 +1719,8 @@ struct test {
                                             std::to_string(poll),
                                             ggml_type_name(type_k),
                                             ggml_type_name(type_v),
+                                            std::to_string(kv_pq2_0m_lo),
+                                            std::to_string(kv_pq2_0m_hi),
                                             std::to_string(n_gpu_layers),
                                             std::to_string(n_cpu_moe),
                                             split_mode_str(split_mode),

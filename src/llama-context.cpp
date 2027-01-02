@@ -648,6 +648,22 @@ llama_context::llama_context(
 
         memory.reset(model.create_memory(params_mem, cparams));
 
+        // collect every standard llama_kv_cache the memory module keeps for attention
+        // layers. hybrid (recurrent + attention) models keep one for their attention
+        // sublayers; SWA variants keep a base/SWA pair.
+        std::vector<llama_kv_cache *> kvs;
+        if (auto * kv = dynamic_cast<llama_kv_cache *>(memory.get())) {
+            kvs.push_back(kv);
+        } else if (auto * kv_iswa = dynamic_cast<llama_kv_cache_iswa *>(memory.get())) {
+            kvs.push_back(kv_iswa->get_base());
+            kvs.push_back(kv_iswa->get_swa());
+        } else if (auto * hyb = dynamic_cast<llama_memory_hybrid *>(memory.get())) {
+            kvs.push_back(hyb->get_mem_attn());
+        } else if (auto * hyb_iswa = dynamic_cast<llama_memory_hybrid_iswa *>(memory.get())) {
+            kvs.push_back(hyb_iswa->get_mem_attn()->get_base());
+            kvs.push_back(hyb_iswa->get_mem_attn()->get_swa());
+        }
+
         if (params.path_kv_mean_center != nullptr) {
             path_kv_mean_center = params.path_kv_mean_center;
             load_kv_mean_center(memory.get(), path_kv_mean_center.c_str());
@@ -657,6 +673,25 @@ llama_context::llama_context(
         if (!cparams.kv_offload_dir.empty() && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && params.ctx_other == nullptr &&
                 (!memory || memory->n_layers_in_file() == 0)) {
             throw std::runtime_error(std::string("kv_offload_dir is not supported for ") + llm_arch_name(model.arch));
+        }
+
+        // PQ2_0M KV cache quantization range: explicit context param > env var > default
+        float kv_pq2_0m_lo = params.kv_pq2_0m_lo;
+        float kv_pq2_0m_hi = params.kv_pq2_0m_hi;
+        if (kv_pq2_0m_lo < 0.0f) {
+            const char * lo_env = getenv("LLAMA_PQ2_0M_LO");
+            kv_pq2_0m_lo = lo_env ? (float)atof(lo_env) : 0.02f;
+        }
+        if (kv_pq2_0m_hi < 0.0f) {
+            const char * hi_env = getenv("LLAMA_PQ2_0M_HI");
+            kv_pq2_0m_hi = hi_env ? (float)atof(hi_env) : 0.98f;
+        }
+        if (kv_pq2_0m_lo < 0.0f || kv_pq2_0m_hi < 0.0f || kv_pq2_0m_lo > 1.0f || kv_pq2_0m_hi > 1.0f ||
+                kv_pq2_0m_lo >= kv_pq2_0m_hi) {
+            throw std::invalid_argument("invalid PQ2_0M KV cache range: --kv-pq2-lo/--kv-pq2-hi must be in [0, 1] with lo < hi");
+        }
+        for (auto * kv : kvs) {
+            kv->set_pq2_0m_range(kv_pq2_0m_lo, kv_pq2_0m_hi);
         }
     }
 
@@ -5533,6 +5568,8 @@ llama_context_params llama_context_default_params() {
         /*.type_k                      =*/ GGML_TYPE_F16,
         /*.type_v                      =*/ GGML_TYPE_F16,
         /*.path_kv_mean_center         =*/ nullptr,
+        /*.kv_pq2_0m_lo                =*/ -1.0f,
+        /*.kv_pq2_0m_hi                =*/ -1.0f,
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
         /*.kv_offload_dir              =*/ nullptr,

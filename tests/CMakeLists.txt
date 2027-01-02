@@ -417,6 +417,8 @@ llama_build(test-backend-ops/main.cpp
             test-backend-ops/other.cpp
             test-backend-ops/example.cpp
             LINK ggml Threads::Threads)
+# ggml_set_op_params_f32 / ggml_get_op_params_f32 (ggml-impl.h) for the PQ2_0M op params writes
+target_include_directories(test-backend-ops PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src)
 # every test case must be registered from the file of its group
 llama_test(test-backend-ops NAME test-backend-ops-groups ARGS --check-groups)
 unset(LLAMA_TEST_NAME)
