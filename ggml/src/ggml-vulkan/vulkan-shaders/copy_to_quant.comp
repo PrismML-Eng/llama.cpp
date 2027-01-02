@@ -250,9 +250,26 @@ void quantize(uint dst_idx, uint src_idx)
 // packing as PQ2_0 (4 codes per byte); the only differences are the range-based
 // d, the stored m, and the (w - min) normalization.
 #if defined(DATA_A_PQ2_0M)
+// Bit-exact match with the CPU reference's roundf() (ties away from zero).
+// floor(x + 0.5) / ceil(x - 0.5) is NOT bit-identical to roundf: the +0.5 /
+// -0.5 addition itself rounds in fp32, so for x = 0.5 - ulp (0x3effffff)
+// x + 0.5 rounds up to exactly 1.0 and floor() returns 1, while roundf(x)
+// returns 0. At block-range boundaries this flips a single 2-bit code
+// (nMSE ~1e-5 vs the 1e-7 set_rows tolerance), data-dependent (the tests
+// re-seed with random_device each run) -> intermittent SET_ROWS failures.
+// trunc + exact-fraction compare reproduces roundf bit-for-bit:
+// x - (float)int(x) is exact for the clamped range below (frac is a multiple
+// of ulp(x) with |frac| < 1, and q != 0 implies |x| >= 1).
 uint quantize_pq2_0m(float x)
 {
-    const int q = int(x >= 0.0f ? floor(x + 0.5f) : ceil(x - 0.5f));
+    // NaN source value -> CPU ref yields q = 0 (roundf(NaN) -> (int) cast -> clamp);
+    // guard avoids driver-dependent clamp(NaN) and SPIR-V int(NaN) UB.
+    if (isnan(x)) return 0u;
+    x = clamp(x, -4.0f, 4.0f); // avoid UB int() conversion on extreme outliers
+    int q = int(x);            // trunc toward zero
+    float frac = x - float(q);
+    if (frac >= 0.5f) q++;
+    else if (frac <= -0.5f) q--;
     return uint(clamp(q, 0, 3));
 }
 
@@ -366,8 +383,21 @@ void quantize(uint dst_idx, uint src_idx)
         vmax = hi_buf[hi_k - 1u];
     }
 
-    const float d = (vmax - vmin) / 3.0f;
-    const float id = d != 0.0f ? 1.0f / d : 0.0f;
+    // CPU reference: d = (vmax - vmin) / 3 and id = 1 / d, both fp32 (divss).
+    // GPU fp32 division is not guaranteed correctly rounded (observed: 1/d
+    // lands 1-2 ulp off), which flips q at exact half-integer ties and
+    // desyncs from the CPU chain -> intermittent SET_ROWS nMSE ~1e-5 vs
+    // 1e-7 tolerance. Two Markstein fma steps (error squares: from a <=2-ulp
+    // hardware quotient the result is correctly rounded; idempotent once
+    // exact). Pure fp32: shaderFloat64 is an optional Vulkan device feature
+    // (VK_FALSE on MoltenVK), so fp64 arithmetic is not safe here.
+    const float s = vmax - vmin;
+    const float d0 = s / 3.0f;                        // hardware div
+    const float d1 = fma(fma(-3.0f, d0, s), 0.3333333432674408f, d0);
+    const float d = fma(fma(-3.0f, d1, s), 0.3333333432674408f, d1);
+    const float i0 = d != 0.0f ? 1.0f / d : 0.0f;     // hardware div
+    const float i1 = d != 0.0f ? fma(fma(-d, i0, 1.0f), i0, i0) : 0.0f;
+    const float id = d != 0.0f ? fma(fma(-d, i1, 1.0f), i1, i1) : 0.0f;
 
     data_q[dst_idx].d = float16_t(d);
     data_q[dst_idx].m = float16_t(vmin);
