@@ -6328,11 +6328,11 @@ static bool mtmd_audio_stream_encode(mtmd_audio_stream_voxtral_rt * s, bool forc
     while (true) {
         const int n_avail = (int) (s->mel.size() / s->n_mel);
         int n = n_avail - n_avail % s->frames_per_tok;
-        if (!force) {
-            if (n_avail < s->n_step_mel) {
-                break;
-            }
-            n = std::min(n, s->n_step_mel);
+        // same chunk sizes whether the flush comes early or late, the result depends slightly on them
+        if (n_avail >= s->n_step_mel) {
+            n = s->n_step_mel;
+        } else if (!force) {
+            break;
         }
         n = std::min(n, 2 * s->n_frames_max);
         if (n <= 0) {
